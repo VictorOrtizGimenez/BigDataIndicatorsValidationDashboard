@@ -2,7 +2,9 @@
 layout: null
 ---
 
+{::nomarkdown}
 <!doctype html>
+{:/}
 <html lang="es">
 <head>
   <meta charset="utf-8">
@@ -53,31 +55,39 @@ layout: null
         <div class="config-grid">
           <label class="field"><span>País</span><input id="country" list="countryOptions" value="España" placeholder="Escribe un país"><datalist id="countryOptions"><option>España</option><option>México</option><option>Colombia</option><option>Perú</option><option>Argentina</option><option>Chile</option><option>Turquía</option></datalist></label>
           <label class="field"><span>Desagregación</span><select id="level"><option value="national">Nacional agregado</option><option value="region">CCAA / región</option><option value="province">Provincia / estado</option><option value="sector">Nacional por sector</option><option value="city">Ciudad</option><option value="custom">Otra desagregación</option></select></label>
-          <label class="field"><span>Frecuencia</span><select id="frequency"><option value="monthly">Mensual</option><option value="quarterly">Trimestral</option><option value="weekly">Semanal</option><option value="daily">Diaria</option></select></label>
           <label class="field"><span>Escenario</span><select id="scenario"><option value="case1">Caso 1 · Benchmarks nacionales</option><option value="case2">Caso 2 · Benchmarks desagregados</option><option value="case3">Caso 3 · Sin benchmarks</option></select></label>
         </div>
         <div class="config-note" id="scenarioNote"><span class="info-dot">i</span><span>Compara benchmarks con una referencia oficial y, después, valida cada indicador Big Data frente a los benchmarks.</span></div>
       </section>
 
       <section class="inputs-section" id="inputs">
-        <div class="section-head"><div><span class="step-pill">02</span><h2>Datos y benchmarks</h2></div><span class="muted">CSV ancho · una fecha por fila y una serie por columna</span></div>
-        <div class="upload-grid">
+        <div class="section-head"><div><span class="step-pill">02</span><h2>Datos y benchmarks</h2></div><span class="muted">Tres bases CSV/XLSX · fecha por fila y serie por columna</span></div>
+        <div class="upload-grid upload-grid-three">
           <article class="upload-card">
             <div class="upload-card-head"><div class="upload-icon bd-icon">↗</div><div><h3>Indicadores Big Data</h3><p>Una columna por código de serie</p></div><span class="required-tag">REQUERIDO</span></div>
-            <label class="drop-zone" for="bdFile"><span class="upload-arrow">↑</span><strong>Selecciona un CSV de Big Data</strong><small>Se aceptan nombres de columnas y códigos arbitrarios</small><span class="file-name" id="bdFileName">Ningún archivo seleccionado</span></label>
-            <input id="bdFile" type="file" accept=".csv,text/csv">
+            <label class="drop-zone" for="bdFile"><span class="upload-arrow">↑</span><strong>Selecciona Big Data (CSV o XLSX)</strong><small>Se aceptan nombres de columnas y códigos arbitrarios</small><span class="file-name" id="bdFileName">Ningún archivo seleccionado</span></label>
+            <input id="bdFile" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+            <label class="compact-field">Frecuencia Big Data<select id="bdFrequency"><option value="monthly" selected>Mensual</option><option value="quarterly">Trimestral</option></select></label>
           </article>
-          <article class="upload-card" id="benchmarkCard">
-            <div class="upload-card-head"><div class="upload-icon bench-icon">⌁</div><div><h3>Benchmarks</h3><p>Referencia oficial y benchmarks intermedios</p></div><span class="optional-tag" id="benchTag">REQUERIDO</span></div>
-            <label class="drop-zone" for="benchmarkFile"><span class="upload-arrow">↑</span><strong>Selecciona un CSV de benchmarks</strong><small>Incluye la serie de referencia (por ejemplo QNA)</small><span class="file-name" id="benchmarkFileName">Ningún archivo seleccionado</span></label>
-            <input id="benchmarkFile" type="file" accept=".csv,text/csv">
+          <article class="upload-card" id="finalCard">
+            <div class="upload-card-head"><div class="upload-icon bench-icon">⌑</div><div><h3>Benchmark final</h3><p>Referencia oficial · normalmente trimestral</p></div><span class="required-tag">REQUERIDO</span></div>
+            <label class="drop-zone" for="finalFile"><span class="upload-arrow">↑</span><strong>Selecciona el benchmark final</strong><small>CSV o Excel (.xlsx)</small><span class="file-name" id="finalFileName">Ningún archivo seleccionado</span></label>
+            <input id="finalFile" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+            <label class="compact-field">Frecuencia benchmark final<select id="finalFrequency"><option value="quarterly" selected>Trimestral</option><option value="monthly">Mensual</option></select></label>
+          </article>
+          <article class="upload-card" id="partialCard">
+            <div class="upload-card-head"><div class="upload-icon bd-icon">↗</div><div><h3>Benchmarks parciales</h3><p>Indicadores intermedios · normalmente mensuales</p></div><span class="required-tag">REQUERIDO</span></div>
+            <label class="drop-zone" for="partialFile"><span class="upload-arrow">↑</span><strong>Selecciona benchmarks parciales</strong><small>CSV o Excel (.xlsx)</small><span class="file-name" id="partialFileName">Ningún archivo seleccionado</span></label>
+            <input id="partialFile" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+            <label class="compact-field">Frecuencia benchmarks parciales<select id="partialFrequency"><option value="monthly" selected>Mensual</option><option value="quarterly">Trimestral</option></select></label>
           </article>
         </div>
         <div class="mapping-panel" id="mappingPanel" hidden>
           <div class="mapping-heading"><div><h3>Mapeo de columnas</h3><p>Elige la fecha y las series; los códigos no necesitan seguir una nomenclatura fija.</p></div><span class="detected-chip" id="observationCount">0 observaciones</span></div>
           <div class="mapping-grid">
             <div class="mapping-block"><div class="mapping-title"><span class="mapping-dot blue"></span><strong>Big Data</strong></div><label class="compact-field">Columna de fecha<select id="bdDate"></select></label><div class="series-list" id="bdSeriesList"></div><label class="compact-field" id="parentWrap" hidden>Agregado padre<select id="parentSeries"></select></label></div>
-            <div class="mapping-block" id="benchmarkMapping"><div class="mapping-title"><span class="mapping-dot teal"></span><strong>Benchmarks</strong></div><label class="compact-field">Columna de fecha<select id="benchDate"></select></label><label class="compact-field">Referencia oficial<select id="benchmarkTarget"></select></label><div class="series-list" id="benchmarkSeriesList"></div></div>
+            <div class="mapping-block" id="finalMapping"><div class="mapping-title"><span class="mapping-dot teal"></span><strong>Benchmark final</strong></div><label class="compact-field">Columna de fecha<select id="finalDate"></select></label><label class="compact-field">Referencia oficial<select id="finalTarget"></select></label></div>
+            <div class="mapping-block" id="partialMapping"><div class="mapping-title"><span class="mapping-dot blue"></span><strong>Benchmarks parciales</strong></div><label class="compact-field">Columna de fecha<select id="partialDate"></select></label><div class="series-list" id="partialSeriesList"></div></div>
           </div>
         </div>
       </section>
@@ -85,12 +95,12 @@ layout: null
       <section class="options-card">
         <div class="section-head"><div><span class="step-pill">03</span><h2>Parámetros de análisis</h2></div><button class="text-button" id="resetButton" type="button">Restablecer</button></div>
         <div class="config-grid options-grid">
-          <label class="field"><span>Transformación</span><select id="transform"><option value="none">Sin transformación adicional</option><option value="logdiff">Primera diferencia logarítmica</option><option value="diff">Primera diferencia</option></select></label>
+          <label class="field"><span>Transformaci&oacute;n</span><select id="transform"><option value="logdiff" selected>Primera diferencia logar&iacute;tmica &middot; m&eacute;todo del notebook</option><option value="none">Sin transformaci&oacute;n adicional</option><option value="diff">Primera diferencia</option></select></label>
           <label class="field"><span>Rezagos y adelantos</span><select id="lags"><option value="3">−3 a +3 periodos</option><option value="6" selected>−6 a +6 periodos</option><option value="12">−12 a +12 periodos</option></select></label>
-          <label class="field"><span>Réplicas bootstrap</span><select id="replicates"><option value="200">200 · exploratorio</option><option value="500" selected>500 · estándar</option><option value="1000">1.000 · preciso</option></select></label>
+          <label class="field"><span>R&eacute;plicas bootstrap</span><select id="replicates"><option value="500">500 &middot; r&aacute;pido</option><option value="1000">1.000 &middot; est&aacute;ndar</option><option value="5000" selected>5.000 &middot; notebook</option></select></label>
           <label class="field"><span>Mínimo de observaciones</span><input id="minObservations" type="number" min="8" max="1000" value="24"></label>
         </div>
-        <div class="method-note"><span class="info-dot">i</span><span>Se calcula Spearman con bootstrap por bloques, selección de rezago y umbral calibrado con ruido blanco. Revisa la transformación antes de ejecutar.</span></div>
+        <div class="method-note"><span class="info-dot">i</span><span>El m&eacute;todo aplica diferencias logar&iacute;tmicas y desestacionaliza Big Data mensual. Los benchmarks parciales se convierten a trimestre con Mariano&ndash;Murasawa para la etapa 1; la etapa 2 conserva la frecuencia mensual.</span></div>
       </section>
 
       <div class="run-row"><div class="privacy-inline"><span class="live-dot"></span>Los datos no salen de esta sesión del navegador</div><button id="runButton" class="primary-button" type="button" disabled><span>Ejecutar validación</span><b>→</b></button></div>
