@@ -170,7 +170,7 @@ function rank(values) {
 
 function pearson(x, y) {
   const n = Math.min(x.length, y.length);
-  if (n < 3) return 0;
+  if (n < 2) return Number.NaN;
   let mx = 0, my = 0;
   for (let i = 0; i < n; i += 1) { mx += x[i]; my += y[i]; }
   mx /= n; my /= n;
@@ -179,7 +179,7 @@ function pearson(x, y) {
     const dx = x[i] - mx, dy = y[i] - my;
     cov += dx * dy; vx += dx * dx; vy += dy * dy;
   }
-  return vx <= EPS || vy <= EPS ? 0 : cov / Math.sqrt(vx * vy);
+  return vx <= EPS || vy <= EPS ? Number.NaN : cov / Math.sqrt(vx * vy);
 }
 
 function spearman(x, y) {
@@ -269,7 +269,7 @@ function deseasonalizeMonthly(series) {
     for (let i = target.start; i <= target.end; i += 1) trend[i] = intercept + slope * i;
   };
   // The one-sided 12-month filter has missing trend values only at the start.
-  extrapolate(11, Math.min(22, rows.length - 1), { start: 0, end: 10 });
+  extrapolate(11, Math.min(23, rows.length - 1), { start: 0, end: 10 });
   const sums = new Array(12).fill(0), counts = new Array(12).fill(0);
   const monthOf = (date) => { const m = String(date).match(/^\d{4}-(\d{2})/); return m ? Number(m[1]) - 1 : 0; };
   rows.forEach((row, i) => { const m = monthOf(row.date); sums[m] += row.value - trend[i]; counts[m] += 1; });
@@ -496,79 +496,342 @@ function benchmarkWeights(series, lagMax) {
   return raw.map((v) => v / total);
 }
 
+// NumPy RandomState-compatible MT19937 stream for the notebook's seeds.
+class NumpyRandomState {
+  constructor(seed = 42) {
+    this.mt = new Uint32Array(624);
+    this.mt[0] = seed >>> 0;
+    for (let i = 1; i < 624; i += 1) {
+      const x = this.mt[i - 1] ^ (this.mt[i - 1] >>> 30);
+      this.mt[i] = (Math.imul(1812433253, x) + i) >>> 0;
+    }
+    this.index = 624;
+    this.hasGaussian = false;
+    this.gaussian = 0;
+  }
+  uint32() {
+    if (this.index >= 624) {
+      for (let i = 0; i < 624; i += 1) {
+        const y = (this.mt[i] & 0x80000000) | (this.mt[(i + 1) % 624] & 0x7fffffff);
+        this.mt[i] = this.mt[(i + 397) % 624] ^ (y >>> 1) ^ ((y & 1) ? 0x9908b0df : 0);
+      }
+      this.index = 0;
+    }
+    let y = this.mt[this.index++];
+    y ^= y >>> 11; y ^= (y << 7) & 0x9d2c5680; y ^= (y << 15) & 0xefc60000; y ^= y >>> 18;
+    return y >>> 0;
+  }
+  random() {
+    const a = this.uint32() >>> 5, b = this.uint32() >>> 6;
+    return (a * 67108864 + b) / 9007199254740992;
+  }
+  randint(high) {
+    if (high <= 1) return 0;
+    let mask = high - 1;
+    mask |= mask >>> 1; mask |= mask >>> 2; mask |= mask >>> 4; mask |= mask >>> 8; mask |= mask >>> 16;
+    let value;
+    do { value = this.uint32() & mask; } while (value >= high);
+    return value;
+  }
+  normal() {
+    if (this.hasGaussian) { this.hasGaussian = false; return this.gaussian; }
+    let x1, x2, radius;
+    do {
+      x1 = 2 * this.random() - 1; x2 = 2 * this.random() - 1;
+      radius = x1 * x1 + x2 * x2;
+    } while (radius >= 1 || radius === 0);
+    const factor = Math.sqrt(-2 * Math.log(radius) / radius);
+    this.gaussian = x1 * factor; this.hasGaussian = true;
+    return x2 * factor;
+  }
+}
+
+function monthOrdinal(date) { return Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7)) - 1; }
+function monthKey(ordinal) { return `${Math.floor(ordinal / 12)}-${String(ordinal % 12 + 1).padStart(2, "0")}`; }
+function sortedTimeline(series) {
+  return [...new Set(series.timeline?.length ? series.timeline : (series.values || []).map((r) => r.date))].sort();
+}
+function inferredFrequency(timeline) {
+  const dates = [...new Set(timeline || [])].sort();
+  if (dates.length < 3) return "unknown";
+  const days = dates.map((d) => Date.parse(`${d}T00:00:00Z`) / 86400000);
+  if (days.slice(1).every((d, i) => d - days[i] === 1)) return "daily";
+  const months = dates.map(monthOrdinal), diffs = months.slice(1).map((m, i) => m - months[i]);
+  if (diffs.every((d) => d === 1) && dates.every((d) => d.endsWith("-01"))) return "monthly";
+  if (diffs.every((d) => d === 3) && dates.every((d) => ["03", "06", "09", "12"].includes(d.slice(5, 7)))) return "quarterly";
+  return "irregular";
+}
+function monthlyTimeline(timeline) {
+  const dates = [...new Set(timeline || [])].sort();
+  if (!dates.length) return [];
+  const first = monthOrdinal(dates[0]), last = monthOrdinal(dates[dates.length - 1]), out = [];
+  for (let m = first; m <= last; m += 1) out.push(`${monthKey(m)}-01`);
+  return out;
+}
+function autoMonthlyDaily(series) {
+  const timeline = sortedTimeline(series);
+  if (inferredFrequency(timeline) !== "daily") return { ...series, timeline };
+  const last = timeline[timeline.length - 1], [, mm, dd] = last.split("-"), y = Number(last.slice(0, 4)), m = Number(mm), d = Number(dd);
+  const monthEnd = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const completeThrough = d === monthEnd ? last.slice(0, 7) : `${monthKey(monthOrdinal(last) - 1)}`;
+  const values = new Map();
+  for (const row of series.values || []) {
+    const key = row.date.slice(0, 7);
+    if (key <= completeThrough) values.set(key, (values.get(key) || 0) + row.value);
+  }
+  const months = [...new Set(timeline.map((date) => date.slice(0, 7)))].filter((mth) => mth <= completeThrough);
+  return { ...series, values: [...values].sort(([a], [b]) => a.localeCompare(b)).map(([mth, value]) => ({ date: `${mth}-01`, value })), timeline: months.map((mth) => `${mth}-01`), detectedFrequency: "daily->monthly" };
+}
+function notebookTransform(series, mode, invert = false) {
+  const values = (series.values || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+  if (mode === "none") return { ...series, values };
+  const output = [];
+  for (let i = 1; i < values.length; i += 1) {
+    const previous = values[i - 1].value, current = values[i].value;
+    if (mode === "logdiff") {
+      if (previous > 0 && current > 0) output.push({ date: values[i].date, value: (invert ? -1 : 1) * (Math.log(current) - Math.log(previous)) });
+    } else output.push({ date: values[i].date, value: (invert ? -1 : 1) * (current - previous) });
+  }
+  return { ...series, values: output };
+}
+function notebookDeseasonalize(series) {
+  const clean = { ...series, values: (series.values || []).filter((r) => Number.isFinite(r.value)).slice().sort((a, b) => a.date.localeCompare(b.date)) };
+  return { ...clean, ...deseasonalizeMonthly(clean) };
+}
+function makeMonthlyNoise(timeline) {
+  const dates = [...new Set((timeline || []).map((date) => `${date.slice(0, 7)}-01`))].sort();
+  const random = new NumpyRandomState(1234);
+  const draws = Array.from({ length: 10000 }, () => random.normal());
+  const tail = draws.slice(Math.max(0, draws.length - dates.length));
+  return { name: "ruido", timeline: dates, values: dates.map((date, i) => ({ date, value: tail[i] })) };
+}
+function fullMurasawa(series, timeline) {
+  const completeMonths = monthlyTimeline(timeline);
+  const monthly = new Map((series.values || []).map((r) => [r.date.slice(0, 7), r.value]));
+  const qTimeline = completeMonths.filter((d) => ["03", "06", "09", "12"].includes(d.slice(5, 7)));
+  const values = [];
+  for (const qDate of qTimeline) {
+    const q = monthOrdinal(qDate), months = [0, 1, 2, 3, 4].map((back) => monthly.get(monthKey(q - back)));
+    const value = months.every(Number.isFinite) ? months[2] + (2 / 3) * months[3] + (1 / 3) * months[4] + (2 / 3) * months[1] + (1 / 3) * months[0] : null;
+    if (Number.isFinite(value)) values.push({ date: qDate, value });
+  }
+  return { name: series.name, values, timeline: qTimeline };
+}
+function finiteMap(series) { return new Map((series.values || []).filter((r) => Number.isFinite(r.value)).map((r) => [r.date, r.value])); }
+function finiteCount(series, timeline) { const map = finiteMap(series); return timeline.filter((date) => map.has(date)).length; }
+function minCount(seriesList, timeline) { return Math.min(...seriesList.map((s) => finiteCount(s, timeline))); }
+
+// Port of the notebook's max consecutive significant ACF/PACF lag at alpha=.005.
+function notebookBlockLength(series) {
+  const values = (series.values || []).map((r) => r.value).filter(Number.isFinite);
+  const n = values.length;
+  if (n < 3) return 1;
+  const maxLag = Math.min(24, n - 1), mean = values.reduce((a, b) => a + b, 0) / n;
+  const centered = values.map((v) => v - mean), variance = centered.reduce((a, b) => a + b * b, 0) / n;
+  if (variance <= EPS) return 1;
+  const acf = [1];
+  for (let lag = 1; lag <= maxLag; lag += 1) {
+    let covariance = 0;
+    for (let i = lag; i < n; i += 1) covariance += centered[i] * centered[i - lag];
+    acf.push(covariance / n / variance);
+  }
+  const z = 2.807, acfSignificant = [];
+  let bartlett = 1;
+  for (let lag = 1; lag <= maxLag; lag += 1) {
+    if (lag > 1) bartlett += 2 * acf[lag - 1] ** 2;
+    if (Math.abs(acf[lag]) > z * Math.sqrt(bartlett / n)) acfSignificant.push(lag);
+  }
+  let pacfSignificant = [];
+  // statsmodels pacf(method='ywm') rejects nlags >= n/2; notebook catches the error and returns [].
+  if (maxLag <= Math.floor(n / 2)) {
+    const gamma = acf.map((v) => v * variance), phi = [], pacf = [1]; let error = gamma[0];
+    for (let order = 1; order <= maxLag; order += 1) {
+      let numerator = gamma[order];
+      for (let j = 1; j < order; j += 1) numerator -= phi[j - 1] * gamma[order - j];
+      const reflection = numerator / Math.max(EPS, error), next = new Array(order);
+      for (let j = 1; j < order; j += 1) next[j - 1] = phi[j - 1] - reflection * phi[order - j - 1];
+      next[order - 1] = reflection; phi.splice(0, phi.length, ...next); error *= 1 - reflection * reflection; pacf.push(reflection);
+      if (Math.abs(reflection) > z / Math.sqrt(n)) pacfSignificant.push(order);
+    }
+  }
+  const consecutive = (lags) => {
+    if (!lags.includes(1)) return 0;
+    let last = 1; while (lags.includes(last + 1)) last += 1;
+    return last;
+  };
+  const a = consecutive(acfSignificant), p = consecutive(pacfSignificant);
+  return Math.max(1, a > 0 && p > 0 ? Math.min(a, p) : Math.max(a, p));
+}
+function buildLagRows(baseDates, target, variable, noise, lag) {
+  const xMap = finiteMap(target), yMap = finiteMap(variable), zMap = finiteMap(noise), x = [], y = [], z = [];
+  for (let i = 0; i < baseDates.length; i += 1) {
+    const shifted = i - lag;
+    if (shifted < 0 || shifted >= baseDates.length) continue;
+    const xv = xMap.get(baseDates[i]), yv = yMap.get(baseDates[shifted]), zv = zMap.get(baseDates[shifted]);
+    if (Number.isFinite(xv) && Number.isFinite(yv) && Number.isFinite(zv)) { x.push(xv); y.push(yv); z.push(zv); }
+  }
+  return { x, y, z };
+}
+function sampleBlock(rows, blockLength, k, rng) {
+  const n = rows.x.length, block = Math.max(1, Math.min(blockLength, n)), starts = n - block + 1;
+  const x = [], y = [], z = [];
+  while (x.length < k) {
+    const start = rng.randint(starts);
+    for (let j = 0; j < block && x.length < k; j += 1) { x.push(rows.x[start + j]); y.push(rows.y[start + j]); z.push(rows.z[start + j]); }
+  }
+  return { x, y, z };
+}
+function sampleStd(values) {
+  if (values.length < 2) return null;
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  return Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (values.length - 1));
+}
+function notebookPairBootstrap(baseDates, target, variable, noise, options, rng, sampleSize, threshold = null) {
+  const lags = [];
+  for (let lag = -options.lagMax; lag <= options.lagMax; lag += 1) {
+    const rows = buildLagRows(baseDates, target, variable, noise, lag), n = rows.x.length;
+    const corr = n >= 2 ? spearman(rows.x, rows.y) : null;
+    if (!Number.isFinite(corr)) { lags.push({ lag, corr: null, n, lower: null, median: null, upper: null, upperNoise: null, score: null, pGt: null, thrProb: null }); continue; }
+    const k = Math.max(1, Math.min(Number.isFinite(sampleSize) ? sampleSize : n, n));
+    const block = Math.max(notebookBlockLength(target), notebookBlockLength(variable), notebookBlockLength(noise), 1);
+    const repsY = [], repsNoise = [];
+    for (let b = 0; b < options.replicates; b += 1) {
+      const sample = sampleBlock(rows, block, k, rng);
+      repsY.push(spearman(sample.x, sample.y)); repsNoise.push(spearman(sample.x, sample.z));
+    }
+    const lower = percentile(repsY, 0.025), median = percentile(repsY, 0.5), upper = percentile(repsY, 0.975), upperNoise = percentile(repsNoise, 0.975);
+    const sd = sampleStd(repsY.filter(Number.isFinite));
+    lags.push({ lag, corr, n, lower, median, upper, upperNoise, score: sd ? median / sd : null,
+      pGt: repsY.filter((value) => value > upperNoise).length / Math.max(1, repsY.length),
+      thrProb: Number.isFinite(threshold) ? repsY.filter((value) => value > threshold).length / Math.max(1, repsY.length) : null });
+  }
+  const valid = lags.filter((row) => Number.isFinite(row.corr));
+  if (!valid.length) return { lag: null, corr: null, n: 0, lower: null, median: null, upperNoise: null, threshold: null, pGt: null, thrProb: null, byLag: lags };
+  // pandas Series.idxmax selects the largest signed correlation, retaining the first lag on ties.
+  const best = valid.reduce((winner, row) => row.corr > winner.corr ? row : winner, valid[0]);
+  return { ...best, threshold: Math.max(best.lower, best.upperNoise), byLag: lags };
+}
+function alignedPanelTimeline(seriesList, fallback = []) {
+  return [...new Set(seriesList.flatMap((s) => sortedTimeline(s)))].sort().length
+    ? [...new Set(seriesList.flatMap((s) => sortedTimeline(s)))].sort() : fallback;
+}
+function maxValid(values) { return Math.max(0, ...values.filter(Number.isFinite)); }
+
 async function benchmarked(payload) {
   const { options } = payload;
-  const targetRaw = normalized(payload.target, options.transform);
-  const target = options.finalFrequency === "quarterly" ? normalizeQuarterlySeries(targetRaw) : targetRaw;
-  const benchmarksMonthly = payload.benchmarks.map((s) => normalized(s, options.transform));
-  const benchmarksQuarterly = benchmarksMonthly.map((s) => options.partialFrequency === "monthly" && options.finalFrequency === "quarterly" ? murasawaQuarterly(s) : (options.finalFrequency === "quarterly" ? normalizeQuarterlySeries(s) : s));
-  const monthlyDates = [...new Set(benchmarksMonthly.flatMap((s) => s.values.map((r) => r.date)))].sort();
-  const noiseRandom = makeRandom(1234), noiseDraws = Array.from({ length: 10000 }, () => normalRandom(noiseRandom));
-  const monthlyNoise = monthlyDates.map((date, i) => ({ date, value: noiseDraws[noiseDraws.length - monthlyDates.length + i] }));
-  const quarterlyNoise = options.partialFrequency === "monthly" && options.finalFrequency === "quarterly"
-    ? murasawaQuarterly({ name: "ruido", values: monthlyNoise }).values
-    : (options.finalFrequency === "quarterly" ? normalizeQuarterlySeries({ name: "ruido", values: monthlyNoise }).values : monthlyNoise);
-  const indicators = payload.bd.map((s) => {
-    const transformed = normalized(s, options.transform);
-    return options.bdFrequency === "monthly" ? deseasonalizeMonthly(transformed) : transformed;
-  });
-  const quarterlySampleSize = Math.min(target.values.length, quarterlyNoise.length, ...benchmarksQuarterly.map((s) => s.values.length));
-  const monthlySampleSize = Math.min(...indicators.map((s) => s.values.length));
-  const initial = benchmarksQuarterly.map((series, i) => ({
-    series, monthly: benchmarksMonthly[i],
-    stats: pairBootstrap(target.values, series.values, quarterlyNoise, options.lagMax, options.replicates, makeRandom(options.seed), quarterlySampleSize),
-  }));
-  // Notebook rule: filter by p_gt, then carry out the analysis only with retained benchmarks.
-  const sufficientBenchmarks = initial.filter((b) => b.stats.n >= options.minObservations && Number.isFinite(b.stats.pGt) && b.stats.pGt >= 0.6);
-  if (!sufficientBenchmarks.length) throw new Error("no_valid_benchmark");
-  const p1 = new Map(sufficientBenchmarks.map((b) => [b.monthly.name, b.stats.pGt]));
-  const monthly = sufficientBenchmarks.map((b) => b.monthly);
-  const pairStats = new Map();
-  const thresholds = new Map();
-  const redundancy = new Map();
-  for (let i = 0; i < monthly.length; i += 1) {
-    const peers = monthly.filter((_, j) => j !== i), summaries = [];
-    let sumCorrelation = 0;
-    for (const peer of peers) {
-      const stats = pairBootstrap(monthly[i].values, peer.values, monthlyNoise, options.lagMax, options.replicates, makeRandom(options.seed), monthlySampleSize);
-      summaries.push({ peer, stats });
-      if (Number.isFinite(stats.corr)) sumCorrelation += stats.corr;
-      pairStats.set(`${monthly[i].name}\u0000${peer.name}`, stats);
-    }
-    redundancy.set(monthly[i].name, sumCorrelation);
-    const weakest = summaries.filter((s) => Number.isFinite(s.stats.median)).sort((a, b) => a.stats.median - b.stats.median)[0];
-    if (weakest) thresholds.set(monthly[i].name, weakest.stats.threshold);
-  }
-  const rawWeights = monthly.map((s) => 1 / (redundancy.get(s.name) || 1));
-  const totalWeight = rawWeights.reduce((a, b) => a + b, 0);
-  const weights = new Map(monthly.map((s, i) => [s.name, totalWeight ? rawWeights[i] / totalWeight : 1 / monthly.length]));
-  const results = [];
-  for (let i = 0; i < indicators.length; i += 1) {
-    const pieces = [];
-    for (const bench of sufficientBenchmarks) {
-      // Notebook stage 2: each retained monthly benchmark is a target, with its own weakest-peer threshold.
-      const stats = pairBootstrap(bench.monthly.values, indicators[i].values, monthlyNoise, options.lagMax, options.replicates, makeRandom(options.seed), monthlySampleSize);
-      const threshold = thresholds.get(bench.monthly.name);
-      const p2 = Number.isFinite(threshold) && stats.repsY?.length
-        ? stats.repsY.filter((value) => value > threshold).length / stats.repsY.length : null;
-      pieces.push({ p1: p1.get(bench.monthly.name), p2, weight: weights.get(bench.monthly.name), n: stats.n, lag: stats.lag, corr: stats.corr });
-    }
-    const valid = pieces.filter((p) => Number.isFinite(p.p1) && Number.isFinite(p.p2));
-    const validWeight = valid.reduce((sum, p) => sum + p.weight, 0);
-    const score = valid.length ? valid.reduce((sum, p) => sum + p.weight * p.p1 * p.p2, 0) : null;
-    const sufficient = valid.length > 0 && validWeight > 0.5 && Math.min(...valid.map((p) => p.n)) >= options.minObservations;
-    const status = statusForScore(score, sufficient);
-    results.push({ name: indicators[i].name, p1: validWeight ? valid.reduce((s, p) => s + p.weight * p.p1, 0) / validWeight : null, p2: validWeight ? valid.reduce((s, p) => s + p.weight * p.p2, 0) / validWeight : null, weight: validWeight, score: sufficient ? score : null, n: pieces.length ? Math.min(...pieces.map((p) => p.n)) : 0, lag: pieces.length ? pieces[0].lag : null, status, reasonKey: sufficient ? "" : "reason_benchmark_sample" });
-    postMessage({ type: "progress", done: initial.length + i + 1, total: initial.length + indicators.length, messageKey: "progress_indicator", seriesName: indicators[i].name });
+  const bdInput = payload.bd.map(autoMonthlyDaily);
+  const mode = options.transform || "logdiff";
+  const indicators = bdInput.map((s) => notebookDeseasonalize(notebookTransform(s, mode)));
+  const partialTimeline = alignedPanelTimeline(payload.benchmarks);
+  const monthlyNoise = makeMonthlyNoise(partialTimeline);
+  const partialMonthly = payload.benchmarks.map((s) => notebookTransform(s, mode, s.name.trim().toLowerCase() === "paro registrado"));
+  const finalTarget = notebookTransform(payload.target, mode);
+  const useMurasawa = options.partialFrequency === "monthly" && options.finalFrequency === "quarterly";
+  const quarterlyBenchmarks = useMurasawa
+    ? partialMonthly.map((s) => fullMurasawa(s, partialTimeline))
+    : partialMonthly.map((s) => options.finalFrequency === "quarterly" ? normalizeQuarterlySeries(s) : s);
+  const quarterlyNoise = useMurasawa
+    ? fullMurasawa(monthlyNoise, partialTimeline)
+    : (options.finalFrequency === "quarterly" ? normalizeQuarterlySeries(monthlyNoise) : monthlyNoise);
+  const finalSeries = options.finalFrequency === "quarterly" ? normalizeQuarterlySeries(finalTarget) : finalTarget;
+  const quarterlyDates = alignedPanelTimeline(quarterlyBenchmarks, quarterlyNoise.timeline || []);
+  const quarterlyN = minCount([finalSeries, quarterlyNoise, ...quarterlyBenchmarks], quarterlyDates);
+  const quarterlyRandom = new NumpyRandomState(options.seed ?? 42);
+  const firstStage = [];
+  for (let i = 0; i < quarterlyBenchmarks.length; i += 1) {
+    const benchmark = quarterlyBenchmarks[i];
+    const stats = notebookPairBootstrap(quarterlyDates, finalSeries, benchmark, quarterlyNoise, options, quarterlyRandom, quarterlyN);
+    firstStage.push({ benchmark, stats });
+    postMessage({ type: "progress", done: i + 1, total: quarterlyBenchmarks.length, messageKey: "progress_benchmark", seriesName: benchmark.name });
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
-  return { results, removedBenchmarks: initial.filter((b) => !sufficientBenchmarks.includes(b)).map((b) => ({ name: b.monthly.name, pGt: b.stats.pGt })) };
+  // Notebook p_gt filter: variables below .60 are removed from the analysis copy.
+  const retained = firstStage.filter((item) => Number.isFinite(item.stats.pGt) && item.stats.pGt >= 0.6);
+  const removedBenchmarks = firstStage.filter((item) => !retained.includes(item)).map((item) => ({ name: item.benchmark.name, pGt: item.stats.pGt }));
+  if (!retained.length) throw new Error("no_valid_benchmark");
+  if (retained.length < 2) throw new Error("insufficient_peer_benchmarks");
+  if (removedBenchmarks.length) {
+    // Notebook reruns stage one on an analysis-only copy after identifying p_gt < .60.
+    const rerunRandom = new NumpyRandomState(options.seed ?? 42), rerun = [];
+    for (let i = 0; i < retained.length; i += 1) {
+      const benchmark = retained[i].benchmark;
+      const stats = notebookPairBootstrap(quarterlyDates, finalSeries, benchmark, quarterlyNoise, options, rerunRandom, quarterlyN);
+      rerun.push({ benchmark, stats });
+      postMessage({ type: "progress", done: i + 1, total: retained.length, messageKey: "progress_benchmark", seriesName: benchmark.name });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    retained.splice(0, retained.length, ...rerun);
+  }
+
+  // Notebook benchmark-peer analysis: lagged correlation matrix and weakest-peer thresholds.
+  const monthlyDates = partialTimeline;
+  const monthlyN = minCount(indicators, alignedPanelTimeline(indicators, []));
+  const retainedNames = new Set(retained.map((item) => item.benchmark.name));
+  const partialMonthlyAnalysis = partialMonthly.filter((series) => retainedNames.has(series.name));
+  const correlationMatrix = new Map(), thresholds = new Map();
+  for (let targetIndex = 0; targetIndex < partialMonthlyAnalysis.length; targetIndex += 1) {
+    const target = partialMonthlyAnalysis[targetIndex];
+    const rng = new NumpyRandomState(options.seed ?? 42), peers = partialMonthlyAnalysis.filter((s) => s.name !== target.name), summaries = [];
+    for (const peer of peers) {
+      const stats = notebookPairBootstrap(monthlyDates, target, peer, monthlyNoise, options, rng, monthlyN);
+      summaries.push({ peer, stats });
+      if (!correlationMatrix.has(peer.name)) correlationMatrix.set(peer.name, new Map());
+      if (Number.isFinite(stats.corr)) correlationMatrix.get(peer.name).set(target.name, stats.corr);
+    }
+    const weakest = summaries.filter((item) => Number.isFinite(item.stats.median)).sort((a, b) => a.stats.median - b.stats.median)[0];
+    if (weakest) thresholds.set(target.name, Math.max(weakest.stats.lower, weakest.stats.upperNoise));
+    postMessage({ type: "progress", done: targetIndex + 1, total: partialMonthlyAnalysis.length, messageKey: "progress_benchmark", seriesName: target.name });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const monthlyByName = new Map(partialMonthly.map((series) => [series.name, series]));
+  const rawWeights = retained.map(({ benchmark }) => {
+    const row = correlationMatrix.get(benchmark.name);
+    const redundancy = row ? [...row].filter(([name]) => retainedNames.has(name)).reduce((sum, [, value]) => sum + value, 0) : 0;
+    return { name: benchmark.name, value: redundancy === 0 ? null : 1 / redundancy };
+  });
+  const weightTotal = rawWeights.reduce((sum, item) => sum + (Number.isFinite(item.value) ? item.value : 0), 0);
+  const weights = new Map(rawWeights.map((item) => [item.name, Number.isFinite(item.value) && weightTotal !== 0 ? item.value / weightTotal : null]));
+
+  const bdTimeline = alignedPanelTimeline(indicators);
+  const bdN = minCount(indicators, bdTimeline);
+  const piecesByIndicator = new Map(indicators.map((series) => [series.name, []]));
+  // Match cell 58: each partial benchmark gets one seeded stream reused across all Big Data indicators.
+  for (let retainedIndex = 0; retainedIndex < retained.length; retainedIndex += 1) {
+    const { benchmark, stats: stageOne } = retained[retainedIndex];
+    const threshold = thresholds.get(benchmark.name), rng = new NumpyRandomState(options.seed ?? 42);
+    const monthlyTarget = monthlyByName.get(benchmark.name);
+    for (const indicator of indicators) {
+      const stageTwo = notebookPairBootstrap(bdTimeline, monthlyTarget, indicator, monthlyNoise, options, rng, bdN, threshold);
+      piecesByIndicator.get(indicator.name).push({ name: benchmark.name, p1: stageOne.pGt, p2: stageTwo.thrProb, weight: weights.get(benchmark.name), n: stageTwo.n, lag: stageTwo.lag });
+    }
+    postMessage({ type: "progress", done: retainedIndex + 1, total: retained.length, messageKey: "progress_indicator", seriesName: benchmark.name });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const results = [];
+  for (let i = 0; i < indicators.length; i += 1) {
+    const indicator = indicators[i], pieces = piecesByIndicator.get(indicator.name) || [];
+    const allValid = pieces.length === retained.length && pieces.every((p) => Number.isFinite(p.p1) && Number.isFinite(p.p2) && Number.isFinite(p.weight));
+    const weight = allValid ? pieces.reduce((sum, p) => sum + p.weight, 0) : 0;
+    const score = allValid ? pieces.reduce((sum, p) => sum + p.weight * p.p1 * p.p2, 0) : null;
+    const p1 = allValid ? pieces.reduce((sum, p) => sum + p.weight * p.p1, 0) : null;
+    const p2 = allValid ? pieces.reduce((sum, p) => sum + p.weight * p.p2, 0) : null;
+    const n = pieces.length ? Math.min(...pieces.map((p) => p.n)) : 0;
+    const sufficient = allValid && n >= options.minObservations;
+    const status = statusForScore(sufficient ? score : null, sufficient);
+    const lag = pieces.length ? pieces[0].lag : null;
+    results.push({ name: indicator.name, p1, p2, weight, score: sufficient ? score : null, n, lag, status,
+      reasonKey: sufficient ? "" : n < options.minObservations ? "reason_min_observations" : "reason_benchmark_sample",
+      details: pieces });
+    postMessage({ type: "progress", done: i + 1, total: indicators.length, messageKey: "progress_indicator", seriesName: indicator.name });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return { results, removedBenchmarks };
 }
 
 async function coherence(payload) {
   const { options } = payload, random = makeRandom(options.seed);
-  const parent = normalized(payload.parent, options.transform);
-  const candidates = payload.candidates.map((s) => normalized(s, options.transform));
+  const parent = normalized(autoMonthlyDaily(payload.parent), options.transform);
+  const candidates = payload.candidates.map((s) => normalized(autoMonthlyDaily(s), options.transform));
   const parentPairTarget = parent.values.map((r) => r.value);
   const threshold = noiseUpperThreshold(parentPairTarget, options.lagMax, options.replicates, random);
   const results = [];
@@ -607,7 +870,8 @@ self.onmessage = async ({ data }) => {
     const output = data.mode === "coherence" ? { results: await coherence(data), removedBenchmarks: [] } : await benchmarked(data);
     postMessage({ type: "done", results: output.results, removedBenchmarks: output.removedBenchmarks });
   } catch (error) {
-    postMessage({ type: "error", messageKey: error?.message === "no_valid_benchmark" ? "error_no_benchmark" : "error_analysis" });
+    const messageKey = error?.message === "no_valid_benchmark" ? "error_no_benchmark" : error?.message === "insufficient_peer_benchmarks" ? "error_insufficient_peers" : "error_analysis";
+    postMessage({ type: "error", messageKey });
   }
 };
   </script>
@@ -640,7 +904,7 @@ self.onmessage = async ({ data }) => {
     "Mapeo de columnas":"Column mapping","Fila de encabezados":"Header row","Elige la fecha y las series; los c\u00f3digos no necesitan seguir una nomenclatura fija.":"Choose date and series columns; codes do not need a fixed naming scheme.",
     "observaciones":"observations","Columna de fecha":"Date column","Agregado padre":"Parent aggregate","Referencia oficial":"Official reference",
     "Par\u00e1metros de an\u00e1lisis":"Analysis parameters","Restablecer":"Reset","Transformaci\u00f3n":"Transformation","Sin transformaci\u00f3n adicional":"No additional transformation","Primera diferencia logar\u00edtmica":"First log difference","Primera diferencia":"First difference","Primera diferencia logar\u00edtmica \u00b7 m\u00e9todo del notebook":"First log difference (notebook method)","500 \u00b7 r\u00e1pido":"500 quick","5.000 \u00b7 notebook":"5,000 notebook",
-    "El m\u00e9todo aplica diferencias logar\u00edtmicas y desestacionaliza Big Data mensual. Los benchmarks parciales se convierten a trimestre con Mariano\u2013Murasawa para la etapa 1; la etapa 2 conserva la frecuencia mensual.":"The method applies log differences and deseasonalizes monthly Big Data. Partial benchmarks are converted to quarterly with Mariano\u2013Murasawa for stage 1; stage 2 remains monthly.",
+    "El notebook detecta si Big Data es diaria; en ese caso suma por mes y descarta el mes final incompleto. Despu\u00e9s aplica diferencias logar\u00edtmicas y desestacionaliza. Los benchmarks parciales mensuales se convierten a trimestre con Mariano\u2013Murasawa para la etapa 1; la etapa 2 conserva la frecuencia mensual.":"The notebook detects daily Big Data, sums it by month, and drops an incomplete final month. It then applies log differences and deseasonalizes the series. Monthly partial benchmarks are converted to quarterly with Mariano\u2013Murasawa for stage 1; stage 2 remains monthly.",
     "Rezagos y adelantos":"Lags and leads"," periodos":" periods","R\u00e9plicas bootstrap":"Bootstrap replicates","exploratorio":"exploratory","est\u00e1ndar":"standard","preciso":"precise","M\u00ednimo de observaciones":"Minimum observations",
     "Se calcula Spearman con bootstrap por bloques, selecci\u00f3n de rezago y umbral calibrado con ruido blanco. Revisa la transformaci\u00f3n antes de ejecutar.":"Spearman correlation uses block bootstrap, lag selection, and a threshold calibrated with white noise. Review the transformation before running.",
     "Los datos no salen de esta sesi\u00f3n del navegador":"Data never leaves this browser session","Ejecutar validaci\u00f3n":"Run validation","RESULTADO DE LA EJECUCI\u00d3N":"RUN RESULTS","Indicadores validados":"Validated indicators","Descargar CSV":"Download CSV",
@@ -683,11 +947,11 @@ self.onmessage = async ({ data }) => {
     "0 observaciones":"0 observations"
   });
   const KEY_EN={high:"High confidence",medium:"Medium confidence",low:"Low confidence",avoid:"Do not use",
-    reason_benchmark_sample:"Too few matched dates. Check selected columns and overlapping periods. Accepted formats: YYYY-MM-DD (recommended), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYYMMDD, mar-80, YYYY-Q1, or Excel serial dates.",reason_peer_count:"At least two comparable series are needed in addition to the parent aggregate.",reason_coherence_sample:"There are not enough observations for the series pairs.",
-    progress_benchmark:"Stage 1",progress_indicator:"Stage 2",progress_coherence:"Coherence",error_no_benchmark:"No valid benchmarks were detected. Check date columns, overlapping periods, and formats such as YYYY-MM-DD, DD/MM/YYYY, YYYYMM, or mar-80.",error_analysis:"The analysis could not be completed. Check the data and settings."};
+    reason_min_observations:"No final score is calculated: matched observations are below the configured minimum. Check the sample length, frequency, and lag range.",reason_benchmark_sample:"Too few matched dates. Check selected columns and overlapping periods. Accepted formats: YYYY-MM-DD (recommended), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYYMMDD, mar-80, YYYY-Q1, or Excel serial dates.",reason_peer_count:"At least two comparable series are needed in addition to the parent aggregate.",reason_coherence_sample:"There are not enough observations for the series pairs.",
+    progress_benchmark:"Stage 1",progress_indicator:"Stage 2",progress_coherence:"Coherence",error_no_benchmark:"No partial benchmark passed p_gt >= 0.60 against the final benchmark.",error_insufficient_peers:"Fewer than two partial benchmarks remain after the p_gt filter; the notebook needs peers to set the stage-two threshold.",error_analysis:"The analysis could not be completed. Check the data and settings."};
   const KEY_ES={high:"Confianza alta",medium:"Confianza media",low:"Confianza baja",avoid:"No usar",
-    reason_benchmark_sample:"Hay pocas fechas coincidentes. Revisa las columnas y los periodos comunes. Formatos: YYYY-MM-DD (recomendado), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYYMMDD, mar-80, YYYY-Q1 o fechas seriales de Excel.",reason_peer_count:"Se necesitan al menos dos series comparables adem\u00e1s del agregado padre.",reason_coherence_sample:"No hay suficientes observaciones para los pares de series.",
-    progress_benchmark:"Etapa 1",progress_indicator:"Etapa 2",progress_coherence:"Coherencia",error_no_benchmark:"No se detectaron benchmarks v\u00e1lidos. Revisa las columnas de fecha, los periodos comunes y formatos como YYYY-MM-DD, DD/MM/YYYY, YYYYMM o mar-80.",error_analysis:"No se pudo completar el an\u00e1lisis. Revisa los datos y la configuraci\u00f3n."};
+    reason_min_observations:"No se calcula el score final: las observaciones coincidentes no alcanzan el m\u00ednimo configurado. Revisa la longitud de la muestra, la frecuencia y el rango de rezagos.",reason_benchmark_sample:"Hay pocas fechas coincidentes. Revisa las columnas y los periodos comunes. Formatos: YYYY-MM-DD (recomendado), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYYMMDD, mar-80, YYYY-Q1 o fechas seriales de Excel.",reason_peer_count:"Se necesitan al menos dos series comparables adem\u00e1s del agregado padre.",reason_coherence_sample:"No hay suficientes observaciones para los pares de series.",
+    progress_benchmark:"Etapa 1",progress_indicator:"Etapa 2",progress_coherence:"Coherencia",error_no_benchmark:"Ning\u00fan benchmark parcial supera p_gt >= 0,60 frente al benchmark final.",error_insufficient_peers:"Tras el filtro p_gt quedan menos de dos benchmarks parciales; el notebook necesita series pares para fijar el umbral de la etapa 2.",error_analysis:"No se pudo completar el an\u00e1lisis. Revisa los datos y la configuraci\u00f3n."};
   const EN_TO_ES=Object.fromEntries(Object.entries(EN).map(([es,en])=>[en,es]));
   const textSources=new WeakMap(),attributeSources=new WeakMap();
   let language="es";
@@ -1072,8 +1336,9 @@ self.onmessage = async ({ data }) => {
     return [...(dataset?.series || [])];
   }
 
-  function payloadSeries(dataset, columns) {
-    return columns.map((column) => ({ name: column, values: seriesValues(dataset, column) }));
+  function payloadSeries(dataset, columns, role = "series") {
+    const timeline = [...new Set(dataset.rows.map((row) => normalizeDate(row[dataset.dateColumn])).filter(Boolean))].sort();
+    return columns.map((column) => ({ name: column, role, timeline, values: seriesValues(dataset, column) }));
   }
 
   function runValidation() {
@@ -1085,12 +1350,12 @@ self.onmessage = async ({ data }) => {
       const parent = $("#parentSeries").value;
       const candidates = bdColumns.filter((c) => c !== parent);
       if (!parent || candidates.length < 2) { showToast("Selecciona un agregado padre y al menos dos series comparables para estimar la coherencia espacial.", true); return; }
-      payload = { mode: "coherence", parent: payloadSeries(state.bd, [parent])[0], candidates: payloadSeries(state.bd, candidates) };
+      payload = { mode: "coherence", parent: payloadSeries(state.bd, [parent], "bd")[0], candidates: payloadSeries(state.bd, candidates, "bd") };
     } else {
       const target = $("#finalTarget").value, comparisons = selectedSeries(state.partial);
       if ($("#bdFrequency").value !== $("#partialFrequency").value) { showToast("Big Data y benchmarks parciales deben tener la misma frecuencia mensual o trimestral para la segunda etapa.", true); return; }
-      if (!target || !comparisons.length) { showToast("Carga el benchmark final y al menos un benchmark parcial.", true); return; }
-      payload = { mode: "benchmarked", bd: payloadSeries(state.bd, bdColumns), target: payloadSeries(state.final, [target])[0], benchmarks: payloadSeries(state.partial, comparisons) };
+      if (!target || comparisons.length < 2) { showToast("Carga el benchmark final y selecciona al menos dos benchmarks parciales.", true); return; }
+      payload = { mode: "benchmarked", bd: payloadSeries(state.bd, bdColumns, "bd"), target: payloadSeries(state.final, [target], "final")[0], benchmarks: payloadSeries(state.partial, comparisons, "partial") };
     }
     payload.options = {
       country: $("#country").value.trim() || (language === "es" ? "Sin especificar" : "Unspecified"),
