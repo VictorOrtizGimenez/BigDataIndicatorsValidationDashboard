@@ -267,7 +267,9 @@ function deseasonalizeMonthly(series) {
     for (let i = target.start; i <= target.end; i += 1) trend[i] = intercept + slope * i;
   };
   // The one-sided 12-month filter has missing trend values only at the start.
-  extrapolate(11, Math.min(23, rows.length - 1), { start: 0, end: 10 });
+  // ES: statsmodels usa los 12 primeros valores de tendencia disponibles: indices 11..22.
+  // EN: statsmodels fits the first 12 available trend values: positions 11..22.
+  extrapolate(11, Math.min(22, rows.length - 1), { start: 0, end: 10 });
   const sums = new Array(12).fill(0), counts = new Array(12).fill(0);
   // ES: statsmodels seasonal_decompose agrupa por posici?n (i % period), no por mes calendario.
   // EN: statsmodels seasonal_decompose groups by position (i % period), not calendar month.
@@ -584,19 +586,33 @@ function autoMonthlyDaily(series) {
 }
 function notebookTransform(series, mode, invert = false) {
   const values = (series.values || []).slice().sort((a, b) => a.date.localeCompare(b.date));
-  if (mode === "none") return { ...series, values };
-  const output = [];
+  const timeline = series.timeline?.length ? series.timeline : values.map((row) => row.date);
+  if (mode === "none") return { ...series, values, timeline };
+  const output = values.length ? [{ date: values[0].date, value: null }] : [];
   for (let i = 1; i < values.length; i += 1) {
     const previous = values[i - 1].value, current = values[i].value;
-    if (mode === "logdiff") {
-      if (previous > 0 && current > 0) output.push({ date: values[i].date, value: (invert ? -1 : 1) * (Math.log(current) - Math.log(previous)) });
-    } else output.push({ date: values[i].date, value: (invert ? -1 : 1) * (current - previous) });
+    let value = null;
+    // ES: diff() de pandas deja NaN si falta el dato actual o el de la fila anterior.
+    // EN: pandas diff() yields NaN when the current or immediately previous row is missing.
+    if (Number.isFinite(previous) && Number.isFinite(current)) {
+      if (mode === "logdiff") {
+        if (previous > 0 && current > 0) value = (invert ? -1 : 1) * (Math.log(current) - Math.log(previous));
+      } else value = (invert ? -1 : 1) * (current - previous);
+    }
+    output.push({ date: values[i].date, value });
   }
-  return { ...series, values: output };
+  return { ...series, values: output, timeline };
 }
 function notebookDeseasonalize(series) {
-  const clean = { ...series, values: (series.values || []).filter((r) => Number.isFinite(r.value)).slice().sort((a, b) => a.date.localeCompare(b.date)) };
-  return { ...clean, ...deseasonalizeMonthly(clean) };
+  const original = (series.values || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+  const clean = { name: series.name, values: original.filter((r) => Number.isFinite(r.value)) };
+  const timeline = series.timeline?.length ? series.timeline : original.map((row) => row.date);
+  if (clean.values.length < 24) return { ...series, values: original, timeline };
+  const deseasonalized = deseasonalizeMonthly(clean);
+  const byDate = new Map((deseasonalized.values || []).map((row) => [row.date, row.value]));
+  // ES: Reasigna por fecha y restituye las filas NaN que conserva pandas tras dropna() estacional.
+  // EN: Re-align by date and restore NaN rows retained by pandas after seasonal_decompose(dropna()).
+  return { ...series, values: original.map((row) => ({ date: row.date, value: Number.isFinite(row.value) ? byDate.get(row.date) : null })), timeline };
 }
 function makeMonthlyNoise(timeline) {
   const dates = [...new Set((timeline || []).map((date) => `${date.slice(0, 7)}-01`))].sort();
@@ -728,7 +744,15 @@ async function benchmarked(payload) {
   const indicators = bdInput.map((s) => notebookDeseasonalize(notebookTransform(s, mode)));
   const partialTimeline = alignedPanelTimeline(payload.benchmarks);
   const monthlyNoise = makeMonthlyNoise(partialTimeline);
-  const partialMonthly = payload.benchmarks.map((s) => notebookTransform(s, mode, s.name.trim().toLowerCase() === "paro registrado"));
+  // ES: Colab invierte Paro tras calcular diferencias y al hacerlo lo mueve al final de las columnas.
+  // EN: Colab inverts unemployment after differencing and appends that column at the end.
+  const regularPartialInputs = payload.benchmarks.filter((s) => s.name.trim().toLowerCase() !== "paro registrado");
+  const invertedPartialInputs = payload.benchmarks.filter((s) => s.name.trim().toLowerCase() === "paro registrado");
+  const partialMonthly = [...regularPartialInputs, ...invertedPartialInputs].map((s) => {
+    const invert = s.name.trim().toLowerCase() === "paro registrado";
+    const transformed = notebookTransform(s, mode, invert);
+    return invert ? { ...transformed, name: `${s.name}(-)` } : transformed;
+  });
   const finalTarget = notebookTransform(payload.target, mode);
   // ES: La frecuencia observada del benchmark final decide la frecuencia de la etapa 1.
   // EN: The observed final-benchmark frequency determines stage-one frequency.
@@ -890,8 +914,7 @@ self.onmessage = async ({ data }) => {
     const messageKey = error?.message === "no_valid_benchmark" ? "error_no_benchmark" : error?.message === "insufficient_peer_benchmarks" ? "error_insufficient_peers" : error?.message === "monthly_comparison_requires_monthly_inputs" ? "error_monthly_inputs_required" : "error_analysis";
     postMessage({ type: "error", messageKey });
   }
-};
-</script>
+};</script>
   <script>
 (() => {
   "use strict";
@@ -1232,7 +1255,9 @@ self.onmessage = async ({ data }) => {
     for (const row of dataset.rows) {
       const date = normalizeDate(row[dataset.dateColumn]);
       const value = parseNumber(row[column]);
-      if (date && value !== null) out.push({ date, value });
+      // ES: Conserva filas fechadas aunque el dato est? vac?o; pandas mantiene esos NaN al calcular diff/shift.
+      // EN: Keep dated rows even when the value is blank; pandas retains these NaNs during diff/shift.
+      if (date) out.push({ date, value });
     }
     return out.sort((a, b) => a.date.localeCompare(b.date));
   }
