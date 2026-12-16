@@ -85,9 +85,9 @@ layout: null
         <div class="mapping-panel" id="mappingPanel" hidden>
           <div class="mapping-heading"><div><h3>Mapeo de columnas</h3><p>Elige la fecha y las series; los códigos no necesitan seguir una nomenclatura fija.</p></div><span class="detected-chip" id="observationCount">0 observaciones</span></div>
           <div class="mapping-grid">
-            <div class="mapping-block"><div class="mapping-title"><span class="mapping-dot blue"></span><strong>Big Data</strong></div><label class="compact-field">Columna de fecha<select id="bdDate"></select></label><div class="series-list" id="bdSeriesList"></div><label class="compact-field" id="parentWrap" hidden>Agregado padre<select id="parentSeries"></select></label></div>
-            <div class="mapping-block" id="finalMapping"><div class="mapping-title"><span class="mapping-dot teal"></span><strong>Benchmark final</strong></div><label class="compact-field">Columna de fecha<select id="finalDate"></select></label><label class="compact-field">Referencia oficial<select id="finalTarget"></select></label></div>
-            <div class="mapping-block" id="partialMapping"><div class="mapping-title"><span class="mapping-dot blue"></span><strong>Benchmarks parciales</strong></div><label class="compact-field">Columna de fecha<select id="partialDate"></select></label><div class="series-list" id="partialSeriesList"></div></div>
+            <div class="mapping-block"><div class="mapping-title"><span class="mapping-dot blue"></span><strong>Big Data</strong></div><label class="compact-field" id="bdHeaderWrap" hidden>Fila de encabezados<select id="bdHeaderRow" data-header-kind="bd"></select></label><label class="compact-field">Columna de fecha<select id="bdDate"></select></label><div class="series-list" id="bdSeriesList"></div><label class="compact-field" id="parentWrap" hidden>Agregado padre<select id="parentSeries"></select></label></div>
+            <div class="mapping-block" id="finalMapping"><div class="mapping-title"><span class="mapping-dot teal"></span><strong>Benchmark final</strong></div><label class="compact-field" id="finalHeaderWrap" hidden>Fila de encabezados<select id="finalHeaderRow" data-header-kind="final"></select></label><label class="compact-field">Columna de fecha<select id="finalDate"></select></label><label class="compact-field">Referencia oficial<select id="finalTarget"></select></label></div>
+            <div class="mapping-block" id="partialMapping"><div class="mapping-title"><span class="mapping-dot blue"></span><strong>Benchmarks parciales</strong></div><label class="compact-field" id="partialHeaderWrap" hidden>Fila de encabezados<select id="partialHeaderRow" data-header-kind="partial"></select></label><label class="compact-field">Columna de fecha<select id="partialDate"></select></label><div class="series-list" id="partialSeriesList"></div></div>
           </div>
         </div>
       </section>
@@ -639,7 +639,7 @@ self.onmessage = async ({ data }) => {
     "Benchmark final":"Final benchmark","Benchmarks parciales":"Partial benchmarks","Referencia oficial \u00b7 normalmente trimestral":"Official reference \u00b7 usually quarterly","Indicadores intermedios \u00b7 normalmente mensuales":"Intermediate indicators \u00b7 usually monthly","Selecciona el benchmark final":"Select the final benchmark","Selecciona benchmarks parciales":"Select partial benchmarks","CSV, Excel (.xlsx) o JSON tabular":"CSV, Excel (.xlsx), or tabular JSON","Frecuencia Big Data":"Big Data frequency","Frecuencia benchmark final":"Final benchmark frequency","Frecuencia benchmarks parciales":"Partial benchmarks frequency",
     "Indicadores Big Data":"Big Data indicators","Una columna por c\u00f3digo de serie":"One column per series code","REQUERIDO":"REQUIRED","Selecciona Big Data (CSV, XLSX o JSON)":"Select Big Data (CSV, XLSX, or JSON)","JSON tabular: filas con fecha y columnas de series":"Tabular JSON: rows with a date and series columns","Se aceptan nombres de columnas y c\u00f3digos arbitrarios":"Any column names or codes are accepted","Ning\u00fan archivo seleccionado":"No file selected",
     "Referencia oficial y benchmarks intermedios":"Official reference and intermediate benchmarks","OPCIONAL":"OPTIONAL","Selecciona un CSV de benchmarks":"Select a benchmarks CSV","Incluye la serie de referencia (por ejemplo QNA)":"Include the reference series (for example QNA)",
-    "Mapeo de columnas":"Column mapping","Elige la fecha y las series; los c\u00f3digos no necesitan seguir una nomenclatura fija.":"Choose date and series columns; codes do not need a fixed naming scheme.",
+    "Mapeo de columnas":"Column mapping","Fila de encabezados":"Header row","Elige la fecha y las series; los c\u00f3digos no necesitan seguir una nomenclatura fija.":"Choose date and series columns; codes do not need a fixed naming scheme.",
     "observaciones":"observations","Columna de fecha":"Date column","Agregado padre":"Parent aggregate","Referencia oficial":"Official reference",
     "Par\u00e1metros de an\u00e1lisis":"Analysis parameters","Restablecer":"Reset","Transformaci\u00f3n":"Transformation","Sin transformaci\u00f3n adicional":"No additional transformation","Primera diferencia logar\u00edtmica":"First log difference","Primera diferencia":"First difference","Primera diferencia logar\u00edtmica \u00b7 m\u00e9todo del notebook":"First log difference (notebook method)","500 \u00b7 r\u00e1pido":"500 quick","5.000 \u00b7 notebook":"5,000 notebook",
     "El m\u00e9todo aplica diferencias logar\u00edtmicas y desestacionaliza Big Data mensual. Los benchmarks parciales se convierten a trimestre con Mariano\u2013Murasawa para la etapa 1; la etapa 2 conserva la frecuencia mensual.":"The method applies log differences and deseasonalizes monthly Big Data. Partial benchmarks are converted to quarterly with Mariano\u2013Murasawa for stage 1; stage 2 remains monthly.",
@@ -762,7 +762,7 @@ self.onmessage = async ({ data }) => {
   // EN: Finds the header row among the first 30 non-empty rows.
   function findHeaderRow(matrix) {
     let bestIndex = 0, bestScore = -Infinity;
-    for (let i = 0; i < Math.min(matrix.length, 30); i += 1) {
+    for (let i = 0; i < Math.min(matrix.length, 100); i += 1) {
       const cells = matrix[i].map((value) => String(value ?? "").replace(/^\uFEFF/, "").trim()).filter(Boolean);
       if (cells.length < 2) continue;
       const hasDateHeader = cells.some((value) => /date|fecha|mes|month|period|time|trimestre|quarter/i.test(value));
@@ -797,7 +797,7 @@ self.onmessage = async ({ data }) => {
     return null;
   }
   function excelCol(ref){let n=0;for(const c of ref.replace(/[0-9]/g,""))n=n*26+c.charCodeAt(0)-64;return n-1;}
-  async function parseXlsx(file){
+  async function parseXlsx(file, selectedHeaderIndex=null){
     const buffer=await file.arrayBuffer(), workbook=await unzipEntry(buffer,"xl/workbook.xml"), rels=await unzipEntry(buffer,"xl/_rels/workbook.xml.rels");
     if(!workbook||!rels)throw new Error("No se encontro la estructura del libro XLSX.");
     const wx=new DOMParser().parseFromString(workbook,"application/xml"), rx=new DOMParser().parseFromString(rels,"application/xml"), sheet=wx.getElementsByTagNameNS("*","sheet")[0];
@@ -807,12 +807,15 @@ self.onmessage = async ({ data }) => {
     const sheetPath=target.startsWith("/")?target.slice(1):`xl/${target.replace(/^\.\//,"")}`, xml=await unzipEntry(buffer,sheetPath);
     if(!xml)throw new Error("No se pudo leer la primera hoja del XLSX.");
     const sharedXml=await unzipEntry(buffer,"xl/sharedStrings.xml"), shared=sharedXml?[...new DOMParser().parseFromString(sharedXml,"application/xml").getElementsByTagNameNS("*","si")].map(si=>[...si.getElementsByTagNameNS("*","t")].map(t=>t.textContent).join("")):[];
-    const doc=new DOMParser().parseFromString(xml,"application/xml"), matrix=[...doc.getElementsByTagNameNS("*","row")].map(row=>{const cells=[];for(const c of row.getElementsByTagNameNS("*","c")){const i=excelCol(c.getAttribute("r")||"A1"),type=c.getAttribute("t"),v=c.getElementsByTagNameNS("*","v")[0]?.textContent??(type==="inlineStr"?[...c.getElementsByTagNameNS("*","t")].map(t=>t.textContent).join(""):"");cells[i]=type==="s"?(shared[Number(v)]??""):v;}return cells;}).filter(r=>r.some(v=>v!==undefined&&String(v).trim()!==""));
+    const doc=new DOMParser().parseFromString(xml,"application/xml"), sheetRows=[...doc.getElementsByTagNameNS("*","row")].map(row=>{const cells=[];for(const c of row.getElementsByTagNameNS("*","c")){const i=excelCol(c.getAttribute("r")||"A1"),type=c.getAttribute("t"),v=c.getElementsByTagNameNS("*","v")[0]?.textContent??(type==="inlineStr"?[...c.getElementsByTagNameNS("*","t")].map(t=>t.textContent).join(""):"");cells[i]=type==="s"?(shared[Number(v)]??""):v;}return {rowNumber:Number(row.getAttribute("r"))||1,cells};}).filter(item=>item.cells.some(v=>v!==undefined&&String(v).trim()!==""));
+    const matrix=sheetRows.map(item=>item.cells), rowNumbers=sheetRows.map(item=>item.rowNumber);
     if(matrix.length<2)throw new Error("La primera hoja necesita encabezados y al menos una fila de datos.");
-    const headerIndex=findHeaderRow(matrix), table=matrix.slice(headerIndex);
+    const headerChoices=matrix.slice(0,100).map((cells,index)=>({index,rowNumber:rowNumbers[index],preview:cells.map(v=>String(v??"").trim()).filter(Boolean).slice(0,4).join(" | ")}));
+    const requested=Number.isInteger(selectedHeaderIndex)&&selectedHeaderIndex>=0&&selectedHeaderIndex<headerChoices.length?selectedHeaderIndex:null;
+    const headerIndex=requested??findHeaderRow(matrix), table=matrix.slice(headerIndex);
     const width=Math.max(...table.map(r=>r.length)), headers=Array.from({length:width},(_,i)=>String(table[0][i]??`columna_${i+1}`).trim()||`columna_${i+1}`);
     if(new Set(headers).size!==headers.length)throw new Error("Hay nombres de columna duplicados en el XLSX.");
-    return {headers,rows:table.slice(1).map(row=>Object.fromEntries(headers.map((h,i)=>[h,row[i]??""])))};
+    return {headers,rows:table.slice(1).map(row=>Object.fromEntries(headers.map((h,i)=>[h,row[i]??""]))),headerChoices,headerIndex};
   }
 
   // ES: Lee JSON tabular en filas u orientado por columnas; no acepta notebooks .ipynb como base de datos.
@@ -853,10 +856,10 @@ self.onmessage = async ({ data }) => {
     return { headers, rows: normalizedRows };
   }
 
-  function parseCsv(text) {
+  function parseCsv(text, selectedHeaderIndex=null) {
     const delimiter = detectDelimiter(text);
-    const rows = [];
-    let row = [], cell = "", quoted = false;
+    const rows = [], rowNumbers = [];
+    let row = [], cell = "", quoted = false, physicalLine = 1, rowStartLine = 1;
     for (let i = 0; i < text.length; i += 1) {
       const ch = text[i];
       if (ch === '"') {
@@ -864,20 +867,23 @@ self.onmessage = async ({ data }) => {
         else quoted = !quoted;
       } else if (ch === delimiter && !quoted) {
         row.push(cell); cell = "";
-      } else if ((ch === "\n" || ch === "\r") && !quoted) {
+      } else if (ch === "\n" || ch === "\r") {
         if (ch === "\r" && text[i + 1] === "\n") i += 1;
+        if (quoted) { cell += "\n"; physicalLine += 1; continue; }
         row.push(cell); cell = "";
-        if (row.some((value) => value.trim() !== "")) rows.push(row);
-        row = [];
+        if (row.some((value) => value.trim() !== "")) { rows.push(row); rowNumbers.push(rowStartLine); }
+        row = []; physicalLine += 1; rowStartLine = physicalLine;
       } else cell += ch;
     }
     row.push(cell);
-    if (row.some((value) => value.trim() !== "")) rows.push(row);
+    if (row.some((value) => value.trim() !== "")) { rows.push(row); rowNumbers.push(rowStartLine); }
     if (rows.length < 2) throw new Error("El CSV debe tener encabezado y al menos una fila.");
-    const headerIndex = findHeaderRow(rows), table = rows.slice(headerIndex);
+    const headerChoices = rows.slice(0, 100).map((cells, index) => ({ index, rowNumber: rowNumbers[index], preview: cells.map((value) => value.trim()).filter(Boolean).slice(0, 4).join(" | ") }));
+    const requested = Number.isInteger(selectedHeaderIndex) && selectedHeaderIndex >= 0 && selectedHeaderIndex < headerChoices.length ? selectedHeaderIndex : null;
+    const headerIndex = requested ?? findHeaderRow(rows), table = rows.slice(headerIndex);
     const headers = table[0].map((value, i) => (value.replace(/^\uFEFF/, "").trim() || `columna_${i + 1}`));
     if (new Set(headers).size !== headers.length) throw new Error("Hay nombres de columna duplicados en el CSV.");
-    return { headers, rows: table.slice(1).map((cells) => Object.fromEntries(headers.map((h, i) => [h, cells[i] ?? ""]))), delimiter };
+    return { headers, rows: table.slice(1).map((cells) => Object.fromEntries(headers.map((h, i) => [h, cells[i] ?? ""]))), delimiter, headerChoices, headerIndex };
   }
 
   function parseNumber(value) {
@@ -926,6 +932,13 @@ self.onmessage = async ({ data }) => {
     const dataset = state[kind];
     const prefix = kind === "bd" ? "bd" : kind === "final" ? "final" : "partial";
     if (!dataset) return;
+    const headerSelect = $(`#${prefix}HeaderRow`), headerWrap = $(`#${prefix}HeaderWrap`);
+    if (headerSelect && headerWrap) {
+      const choices = dataset.headerChoices || [];
+      headerWrap.hidden = !choices.length;
+      headerSelect.innerHTML = choices.map((choice) => `<option value="${choice.index}">${language === "es" ? "Fila" : "Row"} ${choice.rowNumber}: ${escapeHtml(choice.preview)}</option>`).join("");
+      if (choices.length) headerSelect.value = String(dataset.headerIndex);
+    }
     const dateSelect = $(`#${prefix}Date`), previousDate = dataset.dateColumn;
     dateSelect.innerHTML = dataset.headers.map((h) => `<option value="${escapeHtml(h)}">${escapeHtml(h)}</option>`).join("");
     dateSelect.value = dataset.headers.includes(previousDate) ? previousDate : guessDateColumn(dataset.headers);
@@ -975,14 +988,14 @@ self.onmessage = async ({ data }) => {
     applyLanguage();
   }
 
-  async function handleFile(inputId, kind) {
+  async function handleFile(inputId, kind, selectedHeaderIndex=null) {
     const input = $(`#${inputId}`), file = input.files?.[0];
     if (!file) return;
     try {
       const ext = file.name.split(".").pop().toLowerCase();
       if (!["csv", "xlsx", "json"].includes(ext)) throw new Error("Formato no compatible. Selecciona CSV, XLSX o JSON tabular.");
       const text = ext === "xlsx" ? null : await file.text();
-      const parsed = ext === "xlsx" ? await parseXlsx(file) : ext === "json" ? parseJson(text) : parseCsv(text);
+      const parsed = ext === "xlsx" ? await parseXlsx(file, selectedHeaderIndex) : ext === "json" ? parseJson(text) : parseCsv(text, selectedHeaderIndex);
       state[kind] = { ...parsed, fileName: file.name, dateColumn: guessDateColumn(parsed.headers), series: new Set(), target: "", parent: "" };
       $(`#${kind}FileName`).textContent = `${file.name} \u00b7 ${(file.size / 1024).toFixed(0)} KB`;
       $("#mappingPanel").hidden = false;
@@ -1132,6 +1145,13 @@ self.onmessage = async ({ data }) => {
   $("#finalTarget").addEventListener("change", () => { if (state.final) state.final.target = $("#finalTarget").value; });
   $("#parentSeries").addEventListener("change", () => { if (state.bd) state.bd.parent = $("#parentSeries").value; });
   $("#mappingPanel").addEventListener("change", (event) => {
+    const headerSelect = event.target.closest("select[data-header-kind]");
+    if (headerSelect) {
+      const kind = headerSelect.dataset.headerKind;
+      const inputId = fileInputs.find(([, datasetKind]) => datasetKind === kind)?.[0];
+      if (inputId) handleFile(inputId, kind, Number(headerSelect.value));
+      return;
+    }
     const input = event.target.closest("input[data-series-kind]");
     if (!input) return;
     const dataset = state[input.dataset.seriesKind];
@@ -1145,6 +1165,11 @@ self.onmessage = async ({ data }) => {
     language=language==="es"?"en":"es";
     try { localStorage.setItem("bigdata-validation-language",language); } catch (_) {}
     applyLanguage();updateScenario();updateObservationCount();
+    for (const kind of ["bd", "final", "partial"]) {
+      const prefix = kind === "bd" ? "bd" : kind === "final" ? "final" : "partial";
+      const select = $(`#${prefix}HeaderRow`), choices = state[kind]?.headerChoices || [];
+      choices.forEach((choice, index) => { if (select?.options[index]) select.options[index].textContent = `${language === "es" ? "Fila" : "Row"} ${choice.rowNumber}: ${choice.preview}`; });
+    }
     if(state.results.length&&state.lastOptions){
       state.lastOptions.country=$("#country").value.trim()||(language==="es"?"Sin especificar":"Unspecified");
       state.lastOptions.level=$("#level").selectedOptions[0].textContent;
