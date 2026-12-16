@@ -73,7 +73,7 @@ layout: null
             <div class="upload-card-head"><div class="upload-icon bench-icon">⌑</div><div><h3>Benchmark final</h3><p>Referencia oficial · normalmente trimestral</p></div><span class="required-tag">REQUERIDO</span></div>
             <label class="drop-zone" for="finalFile"><span class="upload-arrow">↑</span><strong>Selecciona el benchmark final</strong><small>CSV, Excel (.xlsx) o JSON tabular</small><span class="file-name" id="finalFileName">Ningún archivo seleccionado</span></label>
             <input id="finalFile" type="file" accept=".csv,.xlsx,.json,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
-            <label class="compact-field">Frecuencia benchmark final<select id="finalFrequency"><option value="quarterly" selected>Trimestral</option><option value="monthly">Mensual</option></select></label>
+            <label class="compact-field">Frecuencia benchmark final (si no se detecta)<select id="finalFrequency"><option value="quarterly" selected>Trimestral</option><option value="monthly">Mensual</option></select></label>
           </article>
           <article class="upload-card" id="partialCard">
             <div class="upload-card-head"><div class="upload-icon bd-icon">↗</div><div><h3>Benchmarks parciales</h3><p>Indicadores intermedios · normalmente mensuales</p></div><span class="required-tag">REQUERIDO</span></div>
@@ -98,9 +98,8 @@ layout: null
           <label class="field"><span>Transformaci&oacute;n</span><select id="transform"><option value="logdiff" selected>Primera diferencia logar&iacute;tmica &middot; m&eacute;todo del notebook</option><option value="none">Sin transformaci&oacute;n adicional</option><option value="diff">Primera diferencia</option></select></label>
           <label class="field"><span>Rezagos y adelantos</span><select id="lags"><option value="3">−3 a +3 periodos</option><option value="6" selected>−6 a +6 periodos</option><option value="12">−12 a +12 periodos</option></select></label>
           <label class="field"><span>R&eacute;plicas bootstrap</span><select id="replicates"><option value="500">500 &middot; r&aacute;pido</option><option value="1000">1.000 &middot; est&aacute;ndar</option><option value="5000" selected>5.000 &middot; notebook</option></select></label>
-          <label class="field"><span>Mínimo de observaciones</span><input id="minObservations" type="number" min="8" max="1000" value="24"></label>
         </div>
-        <div class="method-note"><span class="info-dot">i</span><span>El m&eacute;todo aplica diferencias logar&iacute;tmicas y desestacionaliza Big Data mensual. Los benchmarks parciales se convierten a trimestre con Mariano&ndash;Murasawa para la etapa 1; la etapa 2 conserva la frecuencia mensual.</span></div>
+        <div class="method-note"><span class="info-dot">i</span><span>Se calcula Spearman con bootstrap por bloques, selecci&oacute;n de rezago y umbral calibrado con ruido blanco. Como en el notebook, se requieren al menos 2 observaciones coincidentes; revisa la transformaci&oacute;n antes de ejecutar.</span></div>
       </section>
 
       <div class="run-row"><div class="privacy-inline"><span class="live-dot"></span>Los datos no salen de esta sesión del navegador</div><button id="runButton" class="primary-button" type="button" disabled><span>Ejecutar validación</span><b>→</b></button></div>
@@ -557,7 +556,8 @@ function inferredFrequency(timeline) {
   const days = dates.map((d) => Date.parse(`${d}T00:00:00Z`) / 86400000);
   if (days.slice(1).every((d, i) => d - days[i] === 1)) return "daily";
   const months = dates.map(monthOrdinal), diffs = months.slice(1).map((m, i) => m - months[i]);
-  if (diffs.every((d) => d === 1) && dates.every((d) => d.endsWith("-01"))) return "monthly";
+  // Frequency is inferred from the spacing between months; the day within a month may vary.
+  if (diffs.every((d) => d === 1)) return "monthly";
   if (diffs.every((d) => d === 3) && dates.every((d) => ["03", "06", "09", "12"].includes(d.slice(5, 7)))) return "quarterly";
   return "irregular";
 }
@@ -726,23 +726,36 @@ async function benchmarked(payload) {
   const monthlyNoise = makeMonthlyNoise(partialTimeline);
   const partialMonthly = payload.benchmarks.map((s) => notebookTransform(s, mode, s.name.trim().toLowerCase() === "paro registrado"));
   const finalTarget = notebookTransform(payload.target, mode);
-  const useMurasawa = options.partialFrequency === "monthly" && options.finalFrequency === "quarterly";
-  const quarterlyBenchmarks = useMurasawa
-    ? partialMonthly.map((s) => fullMurasawa(s, partialTimeline))
-    : partialMonthly.map((s) => options.finalFrequency === "quarterly" ? normalizeQuarterlySeries(s) : s);
-  const quarterlyNoise = useMurasawa
-    ? fullMurasawa(monthlyNoise, partialTimeline)
-    : (options.finalFrequency === "quarterly" ? normalizeQuarterlySeries(monthlyNoise) : monthlyNoise);
-  const finalSeries = options.finalFrequency === "quarterly" ? normalizeQuarterlySeries(finalTarget) : finalTarget;
-  const quarterlyDates = alignedPanelTimeline(quarterlyBenchmarks, quarterlyNoise.timeline || []);
-  const quarterlyN = minCount([finalSeries, quarterlyNoise, ...quarterlyBenchmarks], quarterlyDates);
-  const quarterlyRandom = new NumpyRandomState(options.seed ?? 42);
+  // ES: La frecuencia observada del benchmark final decide la frecuencia de la etapa 1.
+  // EN: The observed final-benchmark frequency determines stage-one frequency.
+  const detectedFinalFrequency = inferredFrequency(sortedTimeline(payload.target));
+  const finalFrequency = detectedFinalFrequency === "quarterly" ? "quarterly"
+    : detectedFinalFrequency === "unknown" ? options.finalFrequency : "monthly";
+  const useQuarterlyStage = finalFrequency === "quarterly";
+  const detectedBdFrequency = inferredFrequency(alignedPanelTimeline(bdInput));
+  const detectedPartialFrequency = inferredFrequency(partialTimeline);
+  if (!useQuarterlyStage && [detectedBdFrequency, detectedPartialFrequency].includes("quarterly")) {
+    throw new Error("monthly_comparison_requires_monthly_inputs");
+  }
+  // ES: Mariano-Murasawa y la alineacion a trimestre solo se ejecutan si el benchmark final es trimestral.
+  // EN: Mariano-Murasawa and quarterly alignment run only when the final benchmark is quarterly.
+  const useMurasawa = useQuarterlyStage && detectedPartialFrequency === "monthly";
+  const stageOneBenchmarks = useQuarterlyStage
+    ? (useMurasawa ? partialMonthly.map((s) => fullMurasawa(s, partialTimeline)) : partialMonthly.map(normalizeQuarterlySeries))
+    : partialMonthly;
+  const stageOneNoise = useQuarterlyStage
+    ? (useMurasawa ? fullMurasawa(monthlyNoise, partialTimeline) : normalizeQuarterlySeries(monthlyNoise))
+    : monthlyNoise;
+  const finalSeries = useQuarterlyStage ? normalizeQuarterlySeries(finalTarget) : finalTarget;
+  const stageOneDates = alignedPanelTimeline(stageOneBenchmarks, stageOneNoise.timeline || []);
+  const stageOneN = minCount([finalSeries, stageOneNoise, ...stageOneBenchmarks], stageOneDates);
+  const stageOneRandom = new NumpyRandomState(options.seed ?? 42);
   const firstStage = [];
-  for (let i = 0; i < quarterlyBenchmarks.length; i += 1) {
-    const benchmark = quarterlyBenchmarks[i];
-    const stats = notebookPairBootstrap(quarterlyDates, finalSeries, benchmark, quarterlyNoise, options, quarterlyRandom, quarterlyN);
+  for (let i = 0; i < stageOneBenchmarks.length; i += 1) {
+    const benchmark = stageOneBenchmarks[i];
+    const stats = notebookPairBootstrap(stageOneDates, finalSeries, benchmark, stageOneNoise, options, stageOneRandom, stageOneN);
     firstStage.push({ benchmark, stats });
-    postMessage({ type: "progress", done: i + 1, total: quarterlyBenchmarks.length, messageKey: "progress_benchmark", seriesName: benchmark.name });
+    postMessage({ type: "progress", done: i + 1, total: stageOneBenchmarks.length, messageKey: "progress_benchmark", seriesName: benchmark.name });
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
   // Notebook p_gt filter: variables below .60 are removed from the analysis copy.
@@ -755,7 +768,7 @@ async function benchmarked(payload) {
     const rerunRandom = new NumpyRandomState(options.seed ?? 42), rerun = [];
     for (let i = 0; i < retained.length; i += 1) {
       const benchmark = retained[i].benchmark;
-      const stats = notebookPairBootstrap(quarterlyDates, finalSeries, benchmark, quarterlyNoise, options, rerunRandom, quarterlyN);
+      const stats = notebookPairBootstrap(stageOneDates, finalSeries, benchmark, stageOneNoise, options, rerunRandom, stageOneN);
       rerun.push({ benchmark, stats });
       postMessage({ type: "progress", done: i + 1, total: retained.length, messageKey: "progress_benchmark", seriesName: benchmark.name });
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -816,11 +829,11 @@ async function benchmarked(payload) {
     const p1 = allValid ? pieces.reduce((sum, p) => sum + p.weight * p.p1, 0) : null;
     const p2 = allValid ? pieces.reduce((sum, p) => sum + p.weight * p.p2, 0) : null;
     const n = pieces.length ? Math.min(...pieces.map((p) => p.n)) : 0;
-    const sufficient = allValid && n >= options.minObservations;
+    const sufficient = allValid && n >= 2;
     const status = statusForScore(sufficient ? score : null, sufficient);
     const lag = pieces.length ? pieces[0].lag : null;
     results.push({ name: indicator.name, p1, p2, weight, score: sufficient ? score : null, n, lag, status,
-      reasonKey: sufficient ? "" : n < options.minObservations ? "reason_min_observations" : "reason_benchmark_sample",
+      reasonKey: sufficient ? "" : "reason_benchmark_sample",
       details: pieces });
     postMessage({ type: "progress", done: i + 1, total: indicators.length, messageKey: "progress_indicator", seriesName: indicator.name });
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -840,7 +853,7 @@ async function coherence(payload) {
     const parentPair = intersect(candidate.values, parent.values);
     const parentBest = bestCorrelation(parentPair, options.lagMax);
     let p3 = null, p4 = null, n = parentBest.n;
-    if (parentBest.n >= options.minObservations) p3 = probabilityAbove(parentPair, parentBest.lag, threshold, options.replicates, blockLength(parentBest.n), random).p;
+    if (parentBest.n >= 2) p3 = probabilityAbove(parentPair, parentBest.lag, threshold, options.replicates, blockLength(parentBest.n), random).p;
     const peers = candidates.filter((_, j) => j !== i);
     const peerMaps = peers.map((peer) => new Map(peer.values.map((r) => [r.date, r.value])));
     if (peerMaps.length) {
@@ -852,9 +865,9 @@ async function coherence(payload) {
       const peerPair = intersect(candidate.values, peerAverage);
       const peerBest = bestCorrelation(peerPair, options.lagMax);
       n = Math.min(n || Infinity, peerBest.n);
-      if (peerBest.n >= options.minObservations) p4 = probabilityAbove(peerPair, peerBest.lag, threshold, options.replicates, blockLength(peerBest.n), random).p;
+      if (peerBest.n >= 2) p4 = probabilityAbove(peerPair, peerBest.lag, threshold, options.replicates, blockLength(peerBest.n), random).p;
     }
-    const sufficient = Number.isFinite(p3) && Number.isFinite(p4) && n >= options.minObservations;
+    const sufficient = Number.isFinite(p3) && Number.isFinite(p4) && n >= 2;
     const score = sufficient ? Math.min(p3, p4) : null;
     const status = statusForScore(score, sufficient, p3, p4);
     const reasonKey = sufficient ? "" : !peers.length ? "reason_peer_count" : "reason_coherence_sample";
@@ -870,11 +883,11 @@ self.onmessage = async ({ data }) => {
     const output = data.mode === "coherence" ? { results: await coherence(data), removedBenchmarks: [] } : await benchmarked(data);
     postMessage({ type: "done", results: output.results, removedBenchmarks: output.removedBenchmarks });
   } catch (error) {
-    const messageKey = error?.message === "no_valid_benchmark" ? "error_no_benchmark" : error?.message === "insufficient_peer_benchmarks" ? "error_insufficient_peers" : "error_analysis";
+    const messageKey = error?.message === "no_valid_benchmark" ? "error_no_benchmark" : error?.message === "insufficient_peer_benchmarks" ? "error_insufficient_peers" : error?.message === "monthly_comparison_requires_monthly_inputs" ? "error_monthly_inputs_required" : "error_analysis";
     postMessage({ type: "error", messageKey });
   }
 };
-  </script>
+</script>
   <script>
 (() => {
   "use strict";
@@ -898,15 +911,15 @@ self.onmessage = async ({ data }) => {
     "CSV ancho \u00b7 una fecha por fila y una serie por columna":"Wide CSV \u00b7 one date per row and one series per column",
     "Tres bases CSV/XLSX/JSON \u00b7 fecha por fila y serie por columna":"Three CSV/XLSX/JSON datasets \u00b7 one date per row and one series per column",
     "Big Data y benchmarks parciales deben tener la misma frecuencia mensual o trimestral para la segunda etapa.":"Big Data and partial benchmarks must have the same monthly or quarterly frequency for stage two.",
-    "Benchmark final":"Final benchmark","Benchmarks parciales":"Partial benchmarks","Referencia oficial \u00b7 normalmente trimestral":"Official reference \u00b7 usually quarterly","Indicadores intermedios \u00b7 normalmente mensuales":"Intermediate indicators \u00b7 usually monthly","Selecciona el benchmark final":"Select the final benchmark","Selecciona benchmarks parciales":"Select partial benchmarks","CSV, Excel (.xlsx) o JSON tabular":"CSV, Excel (.xlsx), or tabular JSON","Frecuencia Big Data":"Big Data frequency","Frecuencia benchmark final":"Final benchmark frequency","Frecuencia benchmarks parciales":"Partial benchmarks frequency",
+    "Benchmark final":"Final benchmark","Benchmarks parciales":"Partial benchmarks","Referencia oficial \u00b7 normalmente trimestral":"Official reference \u00b7 usually quarterly","Indicadores intermedios \u00b7 normalmente mensuales":"Intermediate indicators \u00b7 usually monthly","Selecciona el benchmark final":"Select the final benchmark","Selecciona benchmarks parciales":"Select partial benchmarks","CSV, Excel (.xlsx) o JSON tabular":"CSV, Excel (.xlsx), or tabular JSON","Frecuencia Big Data":"Big Data frequency","Frecuencia benchmark final (si no se detecta)":"Final benchmark frequency (fallback if not detected)","Frecuencia benchmarks parciales":"Partial benchmarks frequency",
     "Indicadores Big Data":"Big Data indicators","Una columna por c\u00f3digo de serie":"One column per series code","REQUERIDO":"REQUIRED","Selecciona Big Data (CSV, XLSX o JSON)":"Select Big Data (CSV, XLSX, or JSON)","JSON tabular: filas con fecha y columnas de series":"Tabular JSON: rows with a date and series columns","Se aceptan nombres de columnas y c\u00f3digos arbitrarios":"Any column names or codes are accepted","Ning\u00fan archivo seleccionado":"No file selected",
     "Referencia oficial y benchmarks intermedios":"Official reference and intermediate benchmarks","OPCIONAL":"OPTIONAL","Selecciona un CSV de benchmarks":"Select a benchmarks CSV","Incluye la serie de referencia (por ejemplo QNA)":"Include the reference series (for example QNA)",
     "Mapeo de columnas":"Column mapping","Fila de encabezados":"Header row","Elige la fecha y las series; los c\u00f3digos no necesitan seguir una nomenclatura fija.":"Choose date and series columns; codes do not need a fixed naming scheme.",
     "observaciones":"observations","Columna de fecha":"Date column","Agregado padre":"Parent aggregate","Referencia oficial":"Official reference",
     "Par\u00e1metros de an\u00e1lisis":"Analysis parameters","Restablecer":"Reset","Transformaci\u00f3n":"Transformation","Sin transformaci\u00f3n adicional":"No additional transformation","Primera diferencia logar\u00edtmica":"First log difference","Primera diferencia":"First difference","Primera diferencia logar\u00edtmica \u00b7 m\u00e9todo del notebook":"First log difference (notebook method)","500 \u00b7 r\u00e1pido":"500 quick","5.000 \u00b7 notebook":"5,000 notebook",
-    "El notebook detecta si Big Data es diaria; en ese caso suma por mes y descarta el mes final incompleto. Despu\u00e9s aplica diferencias logar\u00edtmicas y desestacionaliza. Los benchmarks parciales mensuales se convierten a trimestre con Mariano\u2013Murasawa para la etapa 1; la etapa 2 conserva la frecuencia mensual.":"The notebook detects daily Big Data, sums it by month, and drops an incomplete final month. It then applies log differences and deseasonalizes the series. Monthly partial benchmarks are converted to quarterly with Mariano\u2013Murasawa for stage 1; stage 2 remains monthly.",
-    "Rezagos y adelantos":"Lags and leads"," periodos":" periods","R\u00e9plicas bootstrap":"Bootstrap replicates","exploratorio":"exploratory","est\u00e1ndar":"standard","preciso":"precise","M\u00ednimo de observaciones":"Minimum observations",
-    "Se calcula Spearman con bootstrap por bloques, selecci\u00f3n de rezago y umbral calibrado con ruido blanco. Revisa la transformaci\u00f3n antes de ejecutar.":"Spearman correlation uses block bootstrap, lag selection, and a threshold calibrated with white noise. Review the transformation before running.",
+    "El notebook detecta si Big Data es diaria; en ese caso suma por mes y descarta el mes final incompleto. Despu\u00e9s aplica diferencias logar\u00edtmicas y desestacionaliza. La frecuencia del benchmark final determina la comparativa: Mariano\u2013Murasawa solo se aplica si es trimestral; si es mensual, toda la comparativa permanece mensual.":"The notebook detects daily Big Data, sums it by month, and drops an incomplete final month. It then applies log differences and deseasonalizes the series. The final benchmark determines comparison frequency: Mariano\u2013Murasawa is used only when it is quarterly; if it is monthly, all comparisons remain monthly.",
+    "Rezagos y adelantos":"Lags and leads"," periodos":" periods","R\u00e9plicas bootstrap":"Bootstrap replicates","exploratorio":"exploratory","est\u00e1ndar":"standard","preciso":"precise",
+    "Se calcula Spearman con bootstrap por bloques, selecci\u00f3n de rezago y umbral calibrado con ruido blanco. Revisa la transformaci\u00f3n antes de ejecutar.":"Spearman correlation uses block bootstrap, lag selection, and a threshold calibrated with white noise. As in the notebook, at least 2 matched observations are required; review the transformation before running.",
     "Los datos no salen de esta sesi\u00f3n del navegador":"Data never leaves this browser session","Ejecutar validaci\u00f3n":"Run validation","RESULTADO DE LA EJECUCI\u00d3N":"RUN RESULTS","Indicadores validados":"Validated indicators","Descargar CSV":"Download CSV",
     "Confianza por indicador":"Confidence by indicator","La recomendaci\u00f3n considera evidencia estad\u00edstica y suficiencia de datos.":"The recommendation reflects statistical evidence and data sufficiency.",
     "Confianza alta":"High confidence","Confianza media":"Medium confidence","Confianza baja":"Low confidence","Media":"Medium","Baja":"Low","No usar":"Do not use",
@@ -947,11 +960,11 @@ self.onmessage = async ({ data }) => {
     "0 observaciones":"0 observations"
   });
   const KEY_EN={high:"High confidence",medium:"Medium confidence",low:"Low confidence",avoid:"Do not use",
-    reason_min_observations:"No final score is calculated: matched observations are below the configured minimum. Check the sample length, frequency, and lag range.",reason_benchmark_sample:"Too few matched dates. Check selected columns and overlapping periods. Accepted formats: YYYY-MM-DD (recommended), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYYMMDD, mar-80, YYYY-Q1, or Excel serial dates.",reason_peer_count:"At least two comparable series are needed in addition to the parent aggregate.",reason_coherence_sample:"There are not enough observations for the series pairs.",
-    progress_benchmark:"Stage 1",progress_indicator:"Stage 2",progress_coherence:"Coherence",error_no_benchmark:"No partial benchmark passed p_gt >= 0.60 against the final benchmark.",error_insufficient_peers:"Fewer than two partial benchmarks remain after the p_gt filter; the notebook needs peers to set the stage-two threshold.",error_analysis:"The analysis could not be completed. Check the data and settings."};
+    reason_min_observations:"No final score is calculated: fewer than 2 matched observations are available.",reason_benchmark_sample:"Too few matched dates. Check selected columns and overlapping periods. Accepted formats: YYYY-MM-DD (recommended), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYYMMDD, mar-80, YYYY-Q1, or Excel serial dates.",reason_peer_count:"At least two comparable series are needed in addition to the parent aggregate.",reason_coherence_sample:"There are not enough observations for the series pairs.",
+    progress_benchmark:"Stage 1",progress_indicator:"Stage 2",progress_coherence:"Coherence",error_no_benchmark:"No partial benchmark passed p_gt >= 0.60 against the final benchmark.",error_insufficient_peers:"Fewer than two partial benchmarks remain after the p_gt filter; the notebook needs peers to set the stage-two threshold.",error_monthly_inputs_required:"The final benchmark is monthly, so the whole comparison must be monthly. Upload monthly Big Data and partial benchmark series.",error_analysis:"The analysis could not be completed. Check the data and settings."};
   const KEY_ES={high:"Confianza alta",medium:"Confianza media",low:"Confianza baja",avoid:"No usar",
-    reason_min_observations:"No se calcula el score final: las observaciones coincidentes no alcanzan el m\u00ednimo configurado. Revisa la longitud de la muestra, la frecuencia y el rango de rezagos.",reason_benchmark_sample:"Hay pocas fechas coincidentes. Revisa las columnas y los periodos comunes. Formatos: YYYY-MM-DD (recomendado), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYYMMDD, mar-80, YYYY-Q1 o fechas seriales de Excel.",reason_peer_count:"Se necesitan al menos dos series comparables adem\u00e1s del agregado padre.",reason_coherence_sample:"No hay suficientes observaciones para los pares de series.",
-    progress_benchmark:"Etapa 1",progress_indicator:"Etapa 2",progress_coherence:"Coherencia",error_no_benchmark:"Ning\u00fan benchmark parcial supera p_gt >= 0,60 frente al benchmark final.",error_insufficient_peers:"Tras el filtro p_gt quedan menos de dos benchmarks parciales; el notebook necesita series pares para fijar el umbral de la etapa 2.",error_analysis:"No se pudo completar el an\u00e1lisis. Revisa los datos y la configuraci\u00f3n."};
+    reason_min_observations:"No se calcula el score final: hay menos de 2 observaciones coincidentes.",reason_benchmark_sample:"Hay pocas fechas coincidentes. Revisa las columnas y los periodos comunes. Formatos: YYYY-MM-DD (recomendado), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYYMMDD, mar-80, YYYY-Q1 o fechas seriales de Excel.",reason_peer_count:"Se necesitan al menos dos series comparables adem\u00e1s del agregado padre.",reason_coherence_sample:"No hay suficientes observaciones para los pares de series.",
+    progress_benchmark:"Etapa 1",progress_indicator:"Etapa 2",progress_coherence:"Coherencia",error_no_benchmark:"Ning\u00fan benchmark parcial supera p_gt >= 0,60 frente al benchmark final.",error_insufficient_peers:"Tras el filtro p_gt quedan menos de dos benchmarks parciales; el notebook necesita series pares para fijar el umbral de la etapa 2.",error_monthly_inputs_required:"El benchmark final es mensual, as\u00ed que toda la comparativa debe ser mensual. Carga Big Data y benchmarks parciales mensuales.",error_analysis:"No se pudo completar el an\u00e1lisis. Revisa los datos y la configuraci\u00f3n."};
   const EN_TO_ES=Object.fromEntries(Object.entries(EN).map(([es,en])=>[en,es]));
   const textSources=new WeakMap(),attributeSources=new WeakMap();
   let language="es";
@@ -1365,7 +1378,6 @@ self.onmessage = async ({ data }) => {
       transform: $("#transform").value,
       lagMax: Number($("#lags").value),
       replicates: Number($("#replicates").value),
-      minObservations: Math.max(8, Number($("#minObservations").value) || 24),
       seed: 42,
     };
     state.lastMode = scenario;
