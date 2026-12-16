@@ -126,8 +126,7 @@ layout: null
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   {::nomarkdown}
-  <script id="analysisWorkerSource" type="text/plain">
-"use strict";
+  <script id="analysisWorkerSource" type="text/plain">"use strict";
 
 // ES: Motor estadístico independiente de la interfaz.
 // EN: Statistical engine isolated from the user interface.
@@ -270,12 +269,13 @@ function deseasonalizeMonthly(series) {
   // The one-sided 12-month filter has missing trend values only at the start.
   extrapolate(11, Math.min(23, rows.length - 1), { start: 0, end: 10 });
   const sums = new Array(12).fill(0), counts = new Array(12).fill(0);
-  const monthOf = (date) => { const m = String(date).match(/^\d{4}-(\d{2})/); return m ? Number(m[1]) - 1 : 0; };
-  rows.forEach((row, i) => { const m = monthOf(row.date); sums[m] += row.value - trend[i]; counts[m] += 1; });
+  // ES: statsmodels seasonal_decompose agrupa por posici?n (i % period), no por mes calendario.
+  // EN: statsmodels seasonal_decompose groups by position (i % period), not calendar month.
+  rows.forEach((row, i) => { const season = i % 12; sums[season] += row.value - trend[i]; counts[season] += 1; });
   const seasonal = sums.map((sum, i) => counts[i] ? sum / counts[i] : 0);
   const center = seasonal.reduce((a, b) => a + b, 0) / 12;
   for (let i = 0; i < 12; i += 1) seasonal[i] -= center;
-  return { name: series.name, values: rows.map((row) => ({ date: row.date, value: row.value - seasonal[monthOf(row.date)] })) };
+  return { name: series.name, values: rows.map((row, i) => ({ date: row.date, value: row.value - seasonal[i % 12] })) };
 }
 
 function intersect(xSeries, ySeries) {
@@ -643,7 +643,7 @@ function notebookBlockLength(series) {
   }
   let pacfSignificant = [];
   // statsmodels pacf(method='ywm') rejects nlags >= n/2; notebook catches the error and returns [].
-  if (maxLag <= Math.floor(n / 2)) {
+  if (maxLag < Math.floor(n / 2)) {
     const gamma = acf.map((v) => v * variance), phi = [], pacf = [1]; let error = gamma[0];
     for (let order = 1; order <= maxLag; order += 1) {
       let numerator = gamma[order];
@@ -891,7 +891,6 @@ self.onmessage = async ({ data }) => {
     postMessage({ type: "error", messageKey });
   }
 };
-
 </script>
   <script>
 (() => {
@@ -1351,7 +1350,9 @@ self.onmessage = async ({ data }) => {
   }
 
   function selectedSeries(dataset) {
-    return [...(dataset?.series || [])];
+    // ES: Conserva el orden de columnas del archivo, igual que pandas; los clics no deben alterar la secuencia del bootstrap.
+    // EN: Preserve file column order, as in pandas; checkbox clicks must not change the bootstrap sequence.
+    return numericColumns(dataset).filter((column) => dataset?.series?.has(column));
   }
 
   function payloadSeries(dataset, columns, role = "series") {
