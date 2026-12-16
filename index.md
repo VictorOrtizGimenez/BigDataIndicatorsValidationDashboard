@@ -740,9 +740,40 @@ self.onmessage = async ({ data }) => {
     toastTimer = setTimeout(() => node.classList.remove("show"), 3600);
   }
 
-  function detectDelimiter(line) {
+  // ES: Detecta el separador usando varias filas, incluso si hay metadatos antes de la tabla.
+  // EN: Detects the delimiter across several rows, including files with metadata before the table.
+  function detectDelimiter(text) {
     const candidates = [",", ";", "\t", "|"];
-    return candidates.sort((a, b) => line.split(b).length - line.split(a).length)[0];
+    const lines = text.split(/\r?\n/).filter((line) => line.trim()).slice(0, 30);
+    const counts = Object.fromEntries(candidates.map((delimiter) => [delimiter, 0]));
+    for (const line of lines) {
+      let quoted = false;
+      for (let i = 0; i < line.length; i += 1) {
+        if (line[i] === '"') {
+          if (quoted && line[i + 1] === '"') i += 1;
+          else quoted = !quoted;
+        } else if (!quoted && Object.hasOwn(counts, line[i])) counts[line[i]] += 1;
+      }
+    }
+    return candidates.reduce((best, delimiter) => counts[delimiter] > counts[best] ? delimiter : best, candidates[0]);
+  }
+
+  // ES: Encuentra la fila de encabezados entre las primeras 30 filas no vac?as.
+  // EN: Finds the header row among the first 30 non-empty rows.
+  function findHeaderRow(matrix) {
+    let bestIndex = 0, bestScore = -Infinity;
+    for (let i = 0; i < Math.min(matrix.length, 30); i += 1) {
+      const cells = matrix[i].map((value) => String(value ?? "").replace(/^\uFEFF/, "").trim()).filter(Boolean);
+      if (cells.length < 2) continue;
+      const hasDateHeader = cells.some((value) => /date|fecha|mes|month|period|time|trimestre|quarter/i.test(value));
+      const textCells = cells.filter((value) => Number.isNaN(Number(value)) && Number.isNaN(Date.parse(value)));
+      const firstCellLooksLikeDate = !Number.isNaN(Date.parse(cells[0]));
+      const numericCellsAfterFirst = cells.slice(1).filter((value) => !Number.isNaN(Number(value))).length;
+      const dataRowPenalty = firstCellLooksLikeDate && numericCellsAfterFirst ? 2 : 0;
+      const score = cells.length + textCells.length * 0.2 + (hasDateHeader ? 5 : 0) - dataRowPenalty;
+      if (score > bestScore) { bestScore = score; bestIndex = i; }
+    }
+    return bestIndex;
   }
 
 
@@ -778,9 +809,10 @@ self.onmessage = async ({ data }) => {
     const sharedXml=await unzipEntry(buffer,"xl/sharedStrings.xml"), shared=sharedXml?[...new DOMParser().parseFromString(sharedXml,"application/xml").getElementsByTagNameNS("*","si")].map(si=>[...si.getElementsByTagNameNS("*","t")].map(t=>t.textContent).join("")):[];
     const doc=new DOMParser().parseFromString(xml,"application/xml"), matrix=[...doc.getElementsByTagNameNS("*","row")].map(row=>{const cells=[];for(const c of row.getElementsByTagNameNS("*","c")){const i=excelCol(c.getAttribute("r")||"A1"),type=c.getAttribute("t"),v=c.getElementsByTagNameNS("*","v")[0]?.textContent??(type==="inlineStr"?[...c.getElementsByTagNameNS("*","t")].map(t=>t.textContent).join(""):"");cells[i]=type==="s"?(shared[Number(v)]??""):v;}return cells;}).filter(r=>r.some(v=>v!==undefined&&String(v).trim()!==""));
     if(matrix.length<2)throw new Error("La primera hoja necesita encabezados y al menos una fila de datos.");
-    const width=Math.max(...matrix.map(r=>r.length)), headers=Array.from({length:width},(_,i)=>String(matrix[0][i]??`columna_${i+1}`).trim()||`columna_${i+1}`);
+    const headerIndex=findHeaderRow(matrix), table=matrix.slice(headerIndex);
+    const width=Math.max(...table.map(r=>r.length)), headers=Array.from({length:width},(_,i)=>String(table[0][i]??`columna_${i+1}`).trim()||`columna_${i+1}`);
     if(new Set(headers).size!==headers.length)throw new Error("Hay nombres de columna duplicados en el XLSX.");
-    return {headers,rows:matrix.slice(1).map(row=>Object.fromEntries(headers.map((h,i)=>[h,row[i]??""])))};
+    return {headers,rows:table.slice(1).map(row=>Object.fromEntries(headers.map((h,i)=>[h,row[i]??""])))};
   }
 
   // ES: Lee JSON tabular en filas u orientado por columnas; no acepta notebooks .ipynb como base de datos.
@@ -822,8 +854,7 @@ self.onmessage = async ({ data }) => {
   }
 
   function parseCsv(text) {
-    const firstLine = text.split(/\r?\n/, 1)[0] || "";
-    const delimiter = detectDelimiter(firstLine);
+    const delimiter = detectDelimiter(text);
     const rows = [];
     let row = [], cell = "", quoted = false;
     for (let i = 0; i < text.length; i += 1) {
@@ -843,9 +874,10 @@ self.onmessage = async ({ data }) => {
     row.push(cell);
     if (row.some((value) => value.trim() !== "")) rows.push(row);
     if (rows.length < 2) throw new Error("El CSV debe tener encabezado y al menos una fila.");
-    const headers = rows[0].map((value, i) => (value.replace(/^\uFEFF/, "").trim() || `columna_${i + 1}`));
+    const headerIndex = findHeaderRow(rows), table = rows.slice(headerIndex);
+    const headers = table[0].map((value, i) => (value.replace(/^\uFEFF/, "").trim() || `columna_${i + 1}`));
     if (new Set(headers).size !== headers.length) throw new Error("Hay nombres de columna duplicados en el CSV.");
-    return { headers, rows: rows.slice(1).map((cells) => Object.fromEntries(headers.map((h, i) => [h, cells[i] ?? ""]))), delimiter };
+    return { headers, rows: table.slice(1).map((cells) => Object.fromEntries(headers.map((h, i) => [h, cells[i] ?? ""]))), delimiter };
   }
 
   function parseNumber(value) {
@@ -1122,7 +1154,6 @@ self.onmessage = async ({ data }) => {
   });
   updateScenario();updateObservationCount();applyLanguage();
 })();
-
   </script>
   {:/}
 </body>
