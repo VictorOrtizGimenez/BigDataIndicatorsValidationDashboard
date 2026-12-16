@@ -686,14 +686,18 @@ function sampleStd(values) {
   const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
   return Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (values.length - 1));
 }
-function notebookPairBootstrap(baseDates, target, variable, noise, options, rng, sampleSize, threshold = null) {
+function notebookPairBootstrap(baseDates, target, variable, noise, options, rng, sampleSize, threshold = null, blockContext = "all_series") {
   const lags = [];
   for (let lag = -options.lagMax; lag <= options.lagMax; lag += 1) {
     const rows = buildLagRows(baseDates, target, variable, noise, lag), n = rows.x.length;
     const corr = n >= 2 ? spearman(rows.x, rows.y) : null;
     if (!Number.isFinite(corr)) { lags.push({ lag, corr: null, n, lower: null, median: null, upper: null, upperNoise: null, score: null, pGt: null, thrProb: null }); continue; }
     const k = Math.max(1, Math.min(Number.isFinite(sampleSize) ? sampleSize : n, n));
-    const block = Math.max(notebookBlockLength(target), notebookBlockLength(variable), notebookBlockLength(noise), 1);
+    // ES: En dlog_df_desest solo la Big Data tiene fila ACF/PACF; benchmark y ruido usan el default=1 del notebook.
+    // EN: In dlog_df_desest only Big Data has an ACF/PACF row; benchmark and noise use the notebook's default=1.
+    const block = blockContext === "dlog_df_desest"
+      ? Math.max(notebookBlockLength(variable), 1)
+      : Math.max(notebookBlockLength(target), notebookBlockLength(variable), notebookBlockLength(noise), 1);
     const repsY = [], repsNoise = [];
     for (let b = 0; b < options.replicates; b += 1) {
       const sample = sampleBlock(rows, block, k, rng);
@@ -814,7 +818,7 @@ async function benchmarked(payload) {
     const threshold = thresholds.get(benchmark.name), rng = new NumpyRandomState(options.seed ?? 42);
     const monthlyTarget = monthlyByName.get(benchmark.name);
     for (const indicator of indicators) {
-      const stageTwo = notebookPairBootstrap(bdTimeline, monthlyTarget, indicator, monthlyNoise, options, rng, bdN, threshold);
+      const stageTwo = notebookPairBootstrap(bdTimeline, monthlyTarget, indicator, monthlyNoise, options, rng, bdN, threshold, "dlog_df_desest");
       piecesByIndicator.get(indicator.name).push({ name: benchmark.name, p1: stageOne.pGt, p2: stageTwo.thrProb, weight: weights.get(benchmark.name), n: stageTwo.n, lag: stageTwo.lag });
     }
     postMessage({ type: "progress", done: retainedIndex + 1, total: retained.length, messageKey: "progress_indicator", seriesName: benchmark.name });
@@ -887,6 +891,7 @@ self.onmessage = async ({ data }) => {
     postMessage({ type: "error", messageKey });
   }
 };
+
 </script>
   <script>
 (() => {
