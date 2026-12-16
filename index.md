@@ -61,24 +61,24 @@ layout: null
       </section>
 
       <section class="inputs-section" id="inputs">
-        <div class="section-head"><div><span class="step-pill">02</span><h2>Datos y benchmarks</h2></div><span class="muted">Tres bases CSV/XLSX · fecha por fila y serie por columna</span></div>
+        <div class="section-head"><div><span class="step-pill">02</span><h2>Datos y benchmarks</h2></div><span class="muted">Tres bases CSV/XLSX/JSON · fecha por fila y serie por columna</span></div>
         <div class="upload-grid upload-grid-three">
           <article class="upload-card">
             <div class="upload-card-head"><div class="upload-icon bd-icon">↗</div><div><h3>Indicadores Big Data</h3><p>Una columna por código de serie</p></div><span class="required-tag">REQUERIDO</span></div>
-            <label class="drop-zone" for="bdFile"><span class="upload-arrow">↑</span><strong>Selecciona Big Data (CSV o XLSX)</strong><small>Se aceptan nombres de columnas y códigos arbitrarios</small><span class="file-name" id="bdFileName">Ningún archivo seleccionado</span></label>
-            <input id="bdFile" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+            <label class="drop-zone" for="bdFile"><span class="upload-arrow">↑</span><strong>Selecciona Big Data (CSV, XLSX o JSON)</strong><small>JSON tabular: filas con fecha y columnas de series</small><span class="file-name" id="bdFileName">Ningún archivo seleccionado</span></label>
+            <input id="bdFile" type="file" accept=".csv,.xlsx,.json,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
             <label class="compact-field">Frecuencia Big Data<select id="bdFrequency"><option value="monthly" selected>Mensual</option><option value="quarterly">Trimestral</option></select></label>
           </article>
           <article class="upload-card" id="finalCard">
             <div class="upload-card-head"><div class="upload-icon bench-icon">⌑</div><div><h3>Benchmark final</h3><p>Referencia oficial · normalmente trimestral</p></div><span class="required-tag">REQUERIDO</span></div>
-            <label class="drop-zone" for="finalFile"><span class="upload-arrow">↑</span><strong>Selecciona el benchmark final</strong><small>CSV o Excel (.xlsx)</small><span class="file-name" id="finalFileName">Ningún archivo seleccionado</span></label>
-            <input id="finalFile" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+            <label class="drop-zone" for="finalFile"><span class="upload-arrow">↑</span><strong>Selecciona el benchmark final</strong><small>CSV, Excel (.xlsx) o JSON tabular</small><span class="file-name" id="finalFileName">Ningún archivo seleccionado</span></label>
+            <input id="finalFile" type="file" accept=".csv,.xlsx,.json,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
             <label class="compact-field">Frecuencia benchmark final<select id="finalFrequency"><option value="quarterly" selected>Trimestral</option><option value="monthly">Mensual</option></select></label>
           </article>
           <article class="upload-card" id="partialCard">
             <div class="upload-card-head"><div class="upload-icon bd-icon">↗</div><div><h3>Benchmarks parciales</h3><p>Indicadores intermedios · normalmente mensuales</p></div><span class="required-tag">REQUERIDO</span></div>
-            <label class="drop-zone" for="partialFile"><span class="upload-arrow">↑</span><strong>Selecciona benchmarks parciales</strong><small>CSV o Excel (.xlsx)</small><span class="file-name" id="partialFileName">Ningún archivo seleccionado</span></label>
-            <input id="partialFile" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+            <label class="drop-zone" for="partialFile"><span class="upload-arrow">↑</span><strong>Selecciona benchmarks parciales</strong><small>CSV, Excel (.xlsx) o JSON tabular</small><span class="file-name" id="partialFileName">Ningún archivo seleccionado</span></label>
+            <input id="partialFile" type="file" accept=".csv,.xlsx,.json,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
             <label class="compact-field">Frecuencia benchmarks parciales<select id="partialFrequency"><option value="monthly" selected>Mensual</option><option value="quarterly">Trimestral</option></select></label>
           </article>
         </div>

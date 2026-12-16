@@ -10,9 +10,9 @@ Files: index.md, styles.css, app.js, analysis-worker.js, _config.yml, logo-vecto
 
 ## Datos y método / Inputs and method
 
-La herramienta admite CSV y XLSX (lee la primera hoja del XLSX). Se cargan tres bases: indicadores Big Data, benchmark final y benchmarks parciales. Para el flujo habitual, Big Data y benchmarks parciales son mensuales y el benchmark final trimestral.
+La herramienta admite CSV, XLSX (lee la primera hoja) y JSON tabular. El JSON debe ser un array de objetos, un objeto con `rows`/`data`/`records`, o un objeto orientado por columnas con arrays de igual longitud. En todos los formatos debe haber una columna de fecha y columnas numéricas para las series. No se admiten notebooks `.ipynb` como base de datos. Se cargan tres bases: indicadores Big Data, benchmark final y benchmarks parciales. Para el flujo habitual, Big Data y benchmarks parciales son mensuales y el benchmark final trimestral.
 
-The tool accepts CSV and XLSX (it reads the first worksheet). Upload three datasets: Big Data indicators, the final benchmark, and partial benchmarks. In the usual setup, Big Data and partial benchmarks are monthly and the final benchmark is quarterly.
+The tool accepts CSV, XLSX (first worksheet), and tabular JSON. JSON must be an array of objects, an object containing `rows`/`data`/`records`, or a column-oriented object with equal-length arrays. Every format needs a date column and numeric series columns. Jupyter `.ipynb` notebooks are not data files. Upload three datasets: Big Data indicators, the final benchmark, and partial benchmarks. In the usual setup, Big Data and partial benchmarks are monthly and the final benchmark is quarterly.
 
 El motor aplica primeras diferencias logarítmicas, desestacionaliza Big Data mensual, convierte los benchmarks parciales mensuales a trimestre con Mariano–Murasawa, selecciona el rezago por máxima correlación de Spearman, estima p_gt frente al ruido blanco por bootstrap en bloques y excluye automáticamente los parciales con p_gt < 0,60. Después estima el umbral mensual a partir del benchmark parcial más débil y calcula el score como suma de pesos por p_gt del benchmark y probabilidad del indicador. Los pesos son inversos a la suma de correlaciones entre benchmarks y se normalizan.
 
