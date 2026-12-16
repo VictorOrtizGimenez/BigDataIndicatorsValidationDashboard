@@ -85,9 +85,9 @@ layout: null
         <div class="mapping-panel" id="mappingPanel" hidden>
           <div class="mapping-heading"><div><h3>Mapeo de columnas</h3><p>Elige la fecha y las series; los códigos no necesitan seguir una nomenclatura fija.</p></div><span class="detected-chip" id="observationCount">0 observaciones</span></div>
           <div class="mapping-grid">
-            <div class="mapping-block"><div class="mapping-title"><span class="mapping-dot blue"></span><strong>Big Data</strong></div><label class="compact-field" id="bdHeaderWrap" hidden>Fila de encabezados<select id="bdHeaderRow" data-header-kind="bd"></select></label><label class="compact-field">Columna de fecha<select id="bdDate"></select></label><div class="series-list" id="bdSeriesList"></div><label class="compact-field" id="parentWrap" hidden>Agregado padre<select id="parentSeries"></select></label></div>
-            <div class="mapping-block" id="finalMapping"><div class="mapping-title"><span class="mapping-dot teal"></span><strong>Benchmark final</strong></div><label class="compact-field" id="finalHeaderWrap" hidden>Fila de encabezados<select id="finalHeaderRow" data-header-kind="final"></select></label><label class="compact-field">Columna de fecha<select id="finalDate"></select></label><label class="compact-field">Referencia oficial<select id="finalTarget"></select></label></div>
-            <div class="mapping-block" id="partialMapping"><div class="mapping-title"><span class="mapping-dot blue"></span><strong>Benchmarks parciales</strong></div><label class="compact-field" id="partialHeaderWrap" hidden>Fila de encabezados<select id="partialHeaderRow" data-header-kind="partial"></select></label><label class="compact-field">Columna de fecha<select id="partialDate"></select></label><div class="series-list" id="partialSeriesList"></div></div>
+            <div class="mapping-block"><div class="mapping-title"><span class="mapping-dot blue"></span><strong>Big Data</strong></div><label class="compact-field" id="bdHeaderWrap" hidden>Fila de encabezados<select id="bdHeaderRow" data-header-kind="bd"></select></label><label class="compact-field">Columna de fecha<select id="bdDate"></select></label><div class="date-format-warning" id="bdDateWarning" role="status" hidden></div><div class="series-list" id="bdSeriesList"></div><label class="compact-field" id="parentWrap" hidden>Agregado padre<select id="parentSeries"></select></label></div>
+            <div class="mapping-block" id="finalMapping"><div class="mapping-title"><span class="mapping-dot teal"></span><strong>Benchmark final</strong></div><label class="compact-field" id="finalHeaderWrap" hidden>Fila de encabezados<select id="finalHeaderRow" data-header-kind="final"></select></label><label class="compact-field">Columna de fecha<select id="finalDate"></select></label><div class="date-format-warning" id="finalDateWarning" role="status" hidden></div><label class="compact-field">Referencia oficial<select id="finalTarget"></select></label></div>
+            <div class="mapping-block" id="partialMapping"><div class="mapping-title"><span class="mapping-dot blue"></span><strong>Benchmarks parciales</strong></div><label class="compact-field" id="partialHeaderWrap" hidden>Fila de encabezados<select id="partialHeaderRow" data-header-kind="partial"></select></label><label class="compact-field">Columna de fecha<select id="partialDate"></select></label><div class="date-format-warning" id="partialDateWarning" role="status" hidden></div><div class="series-list" id="partialSeriesList"></div></div>
           </div>
         </div>
       </section>
@@ -683,11 +683,11 @@ self.onmessage = async ({ data }) => {
     "0 observaciones":"0 observations"
   });
   const KEY_EN={high:"High confidence",medium:"Medium confidence",low:"Low confidence",avoid:"Do not use",
-    reason_benchmark_sample:"Insufficient data for comparison with benchmarks.",reason_peer_count:"At least two comparable series are needed in addition to the parent aggregate.",reason_coherence_sample:"There are not enough observations for the series pairs.",
-    progress_benchmark:"Stage 1",progress_indicator:"Stage 2",progress_coherence:"Coherence",error_no_benchmark:"No valid benchmarks were detected.",error_analysis:"The analysis could not be completed. Check the data and settings."};
+    reason_benchmark_sample:"Too few matched dates. Check selected columns and overlapping periods. Accepted formats: YYYY-MM-DD (recommended), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYYMMDD, mar-80, YYYY-Q1, or Excel serial dates.",reason_peer_count:"At least two comparable series are needed in addition to the parent aggregate.",reason_coherence_sample:"There are not enough observations for the series pairs.",
+    progress_benchmark:"Stage 1",progress_indicator:"Stage 2",progress_coherence:"Coherence",error_no_benchmark:"No valid benchmarks were detected. Check date columns, overlapping periods, and formats such as YYYY-MM-DD, DD/MM/YYYY, YYYYMM, or mar-80.",error_analysis:"The analysis could not be completed. Check the data and settings."};
   const KEY_ES={high:"Confianza alta",medium:"Confianza media",low:"Confianza baja",avoid:"No usar",
-    reason_benchmark_sample:"Datos insuficientes para la comparaci\u00f3n con benchmarks.",reason_peer_count:"Se necesitan al menos dos series comparables adem\u00e1s del agregado padre.",reason_coherence_sample:"No hay suficientes observaciones para los pares de series.",
-    progress_benchmark:"Etapa 1",progress_indicator:"Etapa 2",progress_coherence:"Coherencia",error_no_benchmark:"No se detectaron benchmarks v\u00e1lidos.",error_analysis:"No se pudo completar el an\u00e1lisis. Revisa los datos y la configuraci\u00f3n."};
+    reason_benchmark_sample:"Hay pocas fechas coincidentes. Revisa las columnas y los periodos comunes. Formatos: YYYY-MM-DD (recomendado), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYYMMDD, mar-80, YYYY-Q1 o fechas seriales de Excel.",reason_peer_count:"Se necesitan al menos dos series comparables adem\u00e1s del agregado padre.",reason_coherence_sample:"No hay suficientes observaciones para los pares de series.",
+    progress_benchmark:"Etapa 1",progress_indicator:"Etapa 2",progress_coherence:"Coherencia",error_no_benchmark:"No se detectaron benchmarks v\u00e1lidos. Revisa las columnas de fecha, los periodos comunes y formatos como YYYY-MM-DD, DD/MM/YYYY, YYYYMM o mar-80.",error_analysis:"No se pudo completar el an\u00e1lisis. Revisa los datos y la configuraci\u00f3n."};
   const EN_TO_ES=Object.fromEntries(Object.entries(EN).map(([es,en])=>[en,es]));
   const textSources=new WeakMap(),attributeSources=new WeakMap();
   let language="es";
@@ -899,8 +899,15 @@ self.onmessage = async ({ data }) => {
   function normalizeDate(value) {
     const s = String(value ?? "").trim();
     if (!s) return "";
-    if (/^\d{6}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-01`;
-    if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+    if (/^\d{6}$/.test(s)) {
+      const year = Number(s.slice(0, 4)), month = Number(s.slice(4, 6));
+      return month >= 1 && month <= 12 ? `${year}-${String(month).padStart(2, "0")}-01` : "";
+    }
+    if (/^\d{8}$/.test(s)) {
+      const year = Number(s.slice(0, 4)), month = Number(s.slice(4, 6)), day = Number(s.slice(6, 8));
+      const candidate = new Date(Date.UTC(year, month - 1, day));
+      return candidate.getUTCFullYear() === year && candidate.getUTCMonth() === month - 1 && candidate.getUTCDate() === day ? candidate.toISOString().slice(0, 10) : "";
+    }
     if (/^\d{4}[- ]?[QqTt][1-4]$/.test(s)) return `${s.slice(0,4)}-Q${s.slice(-1)}`;
     if (/^\d{5}(\.0+)?$/.test(s) && Number(s)>20000 && Number(s)<80000) return new Date(Date.UTC(1899,11,30)+Number(s)*86400000).toISOString().slice(0,10);
 
@@ -923,7 +930,7 @@ self.onmessage = async ({ data }) => {
       if (candidate.getUTCFullYear() === year && candidate.getUTCMonth() === month - 1 && candidate.getUTCDate() === day) return candidate.toISOString().slice(0, 10);
     }
     const d = new Date(s);
-    return Number.isNaN(d.getTime()) ? s : d.toISOString().slice(0, 10);
+    return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
   }
 
   function guessDateColumn(headers) {
@@ -949,6 +956,28 @@ self.onmessage = async ({ data }) => {
     return out.sort((a, b) => a.date.localeCompare(b.date));
   }
 
+  function updateDateFormatWarning(kind) {
+    const prefix = kind === "bd" ? "bd" : kind === "final" ? "final" : "partial";
+    const node = $(`#${prefix}DateWarning`), dataset = state[kind];
+    if (!node || !dataset) return;
+    const values = dataset.rows.map((row) => String(row[dataset.dateColumn] ?? "").trim()).filter(Boolean);
+    const invalid = values.filter((value) => !normalizeDate(value)).length;
+    if (!values.length) {
+      node.textContent = language === "es"
+        ? "No hay fechas con contenido en esta columna. Revisa la fila de encabezados y elige otra columna."
+        : "This column has no non-empty dates. Check the header row and choose another column.";
+      node.hidden = false;
+    } else if (invalid) {
+      node.textContent = language === "es"
+        ? `${invalid} de ${values.length} fechas no se reconocen y se excluir\u00e1n. Usa YYYY-MM-DD (recomendado), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYY-Q1, mar-80 o fechas seriales de Excel.`
+        : `${invalid} of ${values.length} dates are unrecognized and will be skipped. Use YYYY-MM-DD (recommended), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYY-Q1, mar-80, or Excel serial dates.`;
+      node.hidden = false;
+    } else {
+      node.textContent = "";
+      node.hidden = true;
+    }
+  }
+
   function renderDataset(kind) {
     const dataset = state[kind];
     const prefix = kind === "bd" ? "bd" : kind === "final" ? "final" : "partial";
@@ -961,11 +990,11 @@ self.onmessage = async ({ data }) => {
       if (choices.length) headerSelect.value = String(dataset.headerIndex);
     }
     const dateSelect = $(`#${prefix}Date`), previousDate = dataset.dateColumn;
-    const dateOldColumn = dataset.headers.find((h) => /^date_old$/i.test(h));
-    const dateHeaders = dateOldColumn ? [dateOldColumn] : dataset.headers;
+    const dateHeaders = dataset.headers;
     dateSelect.innerHTML = dateHeaders.map((h) => `<option value="${escapeHtml(h)}">${escapeHtml(h)}</option>`).join("");
     dateSelect.value = dateHeaders.includes(previousDate) ? previousDate : guessDateColumn(dateHeaders);
     dataset.dateColumn = dateSelect.value;
+    updateDateFormatWarning(kind);
     const numeric = numericColumns(dataset);
     const list = kind === "bd" ? $("#bdSeriesList") : kind === "partial" ? $("#partialSeriesList") : null;
     if (list) {
@@ -1192,6 +1221,7 @@ self.onmessage = async ({ data }) => {
       const prefix = kind === "bd" ? "bd" : kind === "final" ? "final" : "partial";
       const select = $(`#${prefix}HeaderRow`), choices = state[kind]?.headerChoices || [];
       choices.forEach((choice, index) => { if (select?.options[index]) select.options[index].textContent = `${language === "es" ? "Fila" : "Row"} ${choice.rowNumber}: ${choice.preview}`; });
+      if (state[kind]) updateDateFormatWarning(kind);
     }
     if(state.results.length&&state.lastOptions){
       state.lastOptions.country=$("#country").value.trim()||(language==="es"?"Sin especificar":"Unspecified");

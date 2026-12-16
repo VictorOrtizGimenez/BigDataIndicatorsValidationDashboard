@@ -6,3 +6,5 @@
 @media(max-width:420px){.config-grid,.options-grid{grid-template-columns:1fr}.topbar-meta{display:none}.help-button{margin-left:auto}.page-heading h1{font-size:22px}.result-kpis{gap:7px}.kpi-card{padding:10px}.chart-row{grid-template-columns:90px 1fr 35px}}
 
 .language-toggle{height:30px;min-width:40px;padding:0 8px;border:1px solid #ffffff66;background:transparent;color:#fff;border-radius:4px;font-size:10px;font-weight:700;letter-spacing:.08em;cursor:pointer}.language-toggle:hover{background:#ffffff18}
+
+.date-format-warning{margin:-4px 0 10px;padding:8px 10px;border-left:3px solid #d98b00;background:#fff8e6;color:#805700;border-radius:3px;font-size:10px;line-height:1.5}
