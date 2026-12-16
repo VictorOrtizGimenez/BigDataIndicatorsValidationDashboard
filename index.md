@@ -199,8 +199,8 @@ function transform(series, mode) {
   return out;
 }
 
-// ES: Normaliza fechas trimestrales al último mes del trimestre.
-// EN: Normalize quarterly dates to the quarter's final month.
+// ES: Normaliza el trimestre al primer dia de su mes natural de cierre.
+// EN: Normalize quarters to the first day of their natural closing month.
 function normalizeQuarterlySeries(series) {
   const values = [];
   for (const row of series.values || []) {
@@ -208,14 +208,14 @@ function normalizeQuarterlySeries(series) {
     let match = date.match(/^(\d{4})\s*[- ]?Q([1-4])$/i) || date.match(/^(\d{4})T([1-4])$/i);
     if (match) {
       const month = Number(match[2]) * 3;
-      date = `${match[1]}-${String(month).padStart(2, "0")}-${new Date(Date.UTC(Number(match[1]), month, 0)).getUTCDate()}`;
+      date = `${match[1]}-${String(month).padStart(2, "0")}-01`;
     } else {
       match = date.match(/^(\d{4})-(\d{2})(?:-\d{2})?$/);
       if (match) {
         const month = Number(match[2]);
         if (month < 1 || month > 12) continue;
-        const quarterEndMonth = Math.ceil(month / 3) * 3;
-        date = `${match[1]}-${String(quarterEndMonth).padStart(2, "0")}-${new Date(Date.UTC(Number(match[1]), quarterEndMonth, 0)).getUTCDate()}`;
+        const quarterMonth = Math.ceil(month / 3) * 3;
+        date = `${match[1]}-${String(quarterMonth).padStart(2, "0")}-01`;
       }
     }
     if (date && Number.isFinite(row.value)) values.push({ date, value: row.value });
@@ -225,8 +225,8 @@ function normalizeQuarterlySeries(series) {
   return { name: series.name, values: [...byQuarter.values()].sort((a, b) => a.date.localeCompare(b.date)) };
 }
 
-// ES: Agrega diferencias logarítmicas mensuales a trimestre con pesos Mariano–Murasawa.
-// EN: Aggregate monthly log differences to quarterly frequency using Mariano–Murasawa weights.
+// ES: Agrega a trimestres naturales en el primer dia de marzo, junio, septiembre y diciembre.
+// EN: Aggregate to natural quarters at the first day of March, June, September, and December.
 function murasawaQuarterly(series) {
   const byMonth = new Map();
   for (const row of series.values || []) {
@@ -244,8 +244,7 @@ function murasawaQuarterly(series) {
     const months = [0, 1, 2, 3, 4].map((back) => byMonth.get(keyAt(t - back)));
     if (months.some((value) => !Number.isFinite(value))) continue;
     const value = (1 / 3) * months[0] + (2 / 3) * months[1] + months[2] + (2 / 3) * months[3] + (1 / 3) * months[4];
-    const endDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    output.push({ date: `${year}-${String(month).padStart(2, "0")}-${endDay}`, value });
+    output.push({ date: `${year}-${String(month).padStart(2, "0")}-01`, value });
   }
   return { name: series.name, values: output };
 }
@@ -611,7 +610,6 @@ self.onmessage = async ({ data }) => {
     postMessage({ type: "error", messageKey: error?.message === "no_valid_benchmark" ? "error_no_benchmark" : "error_analysis" });
   }
 };
-
   </script>
   <script>
 (() => {
@@ -901,21 +899,44 @@ self.onmessage = async ({ data }) => {
   function normalizeDate(value) {
     const s = String(value ?? "").trim();
     if (!s) return "";
-    if (/^\d{6}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}`;
+    if (/^\d{6}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-01`;
     if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
     if (/^\d{4}[- ]?[QqTt][1-4]$/.test(s)) return `${s.slice(0,4)}-Q${s.slice(-1)}`;
     if (/^\d{5}(\.0+)?$/.test(s) && Number(s)>20000 && Number(s)<80000) return new Date(Date.UTC(1899,11,30)+Number(s)*86400000).toISOString().slice(0,10);
+
+    // ES: Date_old suele venir como mar-80; iguala el parseo dayfirst de pandas.
+    // EN: Date_old often contains values such as mar-80; mirror pandas dayfirst parsing.
+    const monthYear = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().match(/^([a-z]{3,4})[-/ ](\d{2,4})$/);
+    if (monthYear) {
+      const months = { jan: 1, ene: 1, feb: 2, mar: 3, apr: 4, abr: 4, may: 5, jun: 6, jul: 7, aug: 8, ago: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12, dic: 12 };
+      const month = months[monthYear[1]], rawYear = Number(monthYear[2]);
+      if (month) {
+        const year = monthYear[2].length === 2 ? (rawYear >= 50 ? 1900 + rawYear : 2000 + rawYear) : rawYear;
+        return `${year}-${String(month).padStart(2, "0")}-01`;
+      }
+    }
+    const dayFirst = s.match(/^(\d{1,2})[/. -](\d{1,2})[/. -](\d{2,4})$/);
+    if (dayFirst) {
+      const day = Number(dayFirst[1]), month = Number(dayFirst[2]), rawYear = Number(dayFirst[3]);
+      const year = dayFirst[3].length === 2 ? (rawYear >= 50 ? 1900 + rawYear : 2000 + rawYear) : rawYear;
+      const candidate = new Date(Date.UTC(year, month - 1, day));
+      if (candidate.getUTCFullYear() === year && candidate.getUTCMonth() === month - 1 && candidate.getUTCDate() === day) return candidate.toISOString().slice(0, 10);
+    }
     const d = new Date(s);
     return Number.isNaN(d.getTime()) ? s : d.toISOString().slice(0, 10);
   }
 
   function guessDateColumn(headers) {
-    return headers.find((h) => /date|fecha|mes|month|period|time|trimestre|quarter/i.test(h)) || headers[0];
+    return headers.find((h) => /^date_old$/i.test(h))
+      || headers.find((h) => /date|fecha|mes|month|period|time|trimestre|quarter/i.test(h))
+      || headers[0];
   }
 
   function numericColumns(dataset) {
     if (!dataset) return [];
-    return dataset.headers.filter((h) => h !== dataset.dateColumn && dataset.rows.some((r) => parseNumber(r[h]) !== null));
+    return dataset.headers.filter((h) => h !== dataset.dateColumn
+      && !/date|fecha|mes|month|period|time|trimestre|quarter/i.test(h)
+      && dataset.rows.some((r) => parseNumber(r[h]) !== null));
   }
 
   function seriesValues(dataset, column) {
@@ -940,8 +961,10 @@ self.onmessage = async ({ data }) => {
       if (choices.length) headerSelect.value = String(dataset.headerIndex);
     }
     const dateSelect = $(`#${prefix}Date`), previousDate = dataset.dateColumn;
-    dateSelect.innerHTML = dataset.headers.map((h) => `<option value="${escapeHtml(h)}">${escapeHtml(h)}</option>`).join("");
-    dateSelect.value = dataset.headers.includes(previousDate) ? previousDate : guessDateColumn(dataset.headers);
+    const dateOldColumn = dataset.headers.find((h) => /^date_old$/i.test(h));
+    const dateHeaders = dateOldColumn ? [dateOldColumn] : dataset.headers;
+    dateSelect.innerHTML = dateHeaders.map((h) => `<option value="${escapeHtml(h)}">${escapeHtml(h)}</option>`).join("");
+    dateSelect.value = dateHeaders.includes(previousDate) ? previousDate : guessDateColumn(dateHeaders);
     dataset.dateColumn = dateSelect.value;
     const numeric = numericColumns(dataset);
     const list = kind === "bd" ? $("#bdSeriesList") : kind === "partial" ? $("#partialSeriesList") : null;
