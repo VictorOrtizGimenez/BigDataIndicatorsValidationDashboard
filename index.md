@@ -132,6 +132,7 @@ layout: null
 // EN: Statistical engine isolated from the user interface.
 
 const EPS = 1e-12;
+const NOTEBOOK_BASE_DATE = "2019-12-01";
 
 // ES: Generador determinista para que una ejecución pueda reproducirse.
 // EN: Deterministic random generator so a run can be reproduced.
@@ -573,9 +574,12 @@ function monthlyTimeline(timeline) {
 function autoMonthlyDaily(series) {
   const timeline = sortedTimeline(series);
   if (inferredFrequency(timeline) !== "daily") return { ...series, timeline };
-  const last = timeline[timeline.length - 1], [, mm, dd] = last.split("-"), y = Number(last.slice(0, 4)), m = Number(mm), d = Number(dd);
-  const monthEnd = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  const completeThrough = d === monthEnd ? last.slice(0, 7) : `${monthKey(monthOrdinal(last) - 1)}`;
+  // Keep the full history from the first observed date; the notebook has no start-year filter.
+  const last = timeline[timeline.length - 1];
+  // Match the notebook's last_date < last_period.end_time comparison. Uploaded dates
+  // are normalized to midnight, so even a row on the month's calendar end is before
+  // pandas' 23:59:59.999999999 end_time and that final month is removed.
+  const completeThrough = monthKey(monthOrdinal(last) - 1);
   const values = new Map();
   for (const row of series.values || []) {
     const key = row.date.slice(0, 7);
@@ -588,6 +592,10 @@ function notebookTransform(series, mode, invert = false) {
   const values = (series.values || []).slice().sort((a, b) => a.date.localeCompare(b.date));
   const timeline = series.timeline?.length ? series.timeline : values.map((row) => row.date);
   if (mode === "none") return { ...series, values, timeline };
+  // In the notebook, index_df = df / df.loc[base_date] * 100 and then log().
+  // The base cancels in log differences, but a missing/non-positive base makes the whole column NaN.
+  const baseRow = values.reduce((best, row) => row.date <= NOTEBOOK_BASE_DATE ? row : best, null) || values[0];
+  const validLogBase = Number.isFinite(baseRow?.value) && baseRow.value > 0;
   const output = values.length ? [{ date: values[0].date, value: null }] : [];
   for (let i = 1; i < values.length; i += 1) {
     const previous = values[i - 1].value, current = values[i].value;
@@ -596,7 +604,7 @@ function notebookTransform(series, mode, invert = false) {
     // EN: pandas diff() yields NaN when the current or immediately previous row is missing.
     if (Number.isFinite(previous) && Number.isFinite(current)) {
       if (mode === "logdiff") {
-        if (previous > 0 && current > 0) value = (invert ? -1 : 1) * (Math.log(current) - Math.log(previous));
+        if (validLogBase && previous > 0 && current > 0) value = (invert ? -1 : 1) * (Math.log(current) - Math.log(previous));
       } else value = (invert ? -1 : 1) * (current - previous);
     }
     output.push({ date: values[i].date, value });
@@ -607,7 +615,7 @@ function notebookDeseasonalize(series) {
   const original = (series.values || []).slice().sort((a, b) => a.date.localeCompare(b.date));
   const clean = { name: series.name, values: original.filter((r) => Number.isFinite(r.value)) };
   const timeline = series.timeline?.length ? series.timeline : original.map((row) => row.date);
-  if (clean.values.length < 24) return { ...series, values: original, timeline };
+  if (clean.values.length < 24) throw new Error("seasonal_decomposition_requires_24_observations");
   const deseasonalized = deseasonalizeMonthly(clean);
   const byDate = new Map((deseasonalized.values || []).map((row) => [row.date, row.value]));
   // ES: Reasigna por fecha y restituye las filas NaN que conserva pandas tras dropna() estacional.
@@ -658,8 +666,8 @@ function notebookBlockLength(series) {
     if (Math.abs(acf[lag]) > z * Math.sqrt(bartlett / n)) acfSignificant.push(lag);
   }
   let pacfSignificant = [];
-  // statsmodels pacf(method='ywm') rejects nlags >= n/2; notebook catches the error and returns [].
-  if (maxLag < Math.floor(n / 2)) {
+  // statsmodels pacf(method='ywm') rejects nlags > n/2; notebook catches the error and returns [].
+  if (maxLag <= Math.floor(n / 2)) {
     const gamma = acf.map((v) => v * variance), phi = [], pacf = [1]; let error = gamma[0];
     for (let order = 1; order <= maxLag; order += 1) {
       let numerator = gamma[order];
@@ -742,6 +750,8 @@ async function benchmarked(payload) {
   const bdInput = payload.bd.map(autoMonthlyDaily);
   const mode = options.transform || "logdiff";
   const indicators = bdInput.map((s) => notebookDeseasonalize(notebookTransform(s, mode)));
+  // Notebook cell 58: sample_size = dlog_df_desest.notna().sum().min().
+  const notebookSampleSize = minCount(indicators, alignedPanelTimeline(indicators));
   const partialTimeline = alignedPanelTimeline(payload.benchmarks);
   const monthlyNoise = makeMonthlyNoise(partialTimeline);
   // ES: Colab invierte Paro tras calcular diferencias y al hacerlo lo mueve al final de las columnas.
@@ -776,12 +786,14 @@ async function benchmarked(payload) {
     : monthlyNoise;
   const finalSeries = useQuarterlyStage ? normalizeQuarterlySeries(finalTarget) : finalTarget;
   const stageOneDates = alignedPanelTimeline(stageOneBenchmarks, stageOneNoise.timeline || []);
-  const stageOneN = minCount([finalSeries, stageOneNoise, ...stageOneBenchmarks], stageOneDates);
+  // Notebook cell 50: sample_size is the minimum non-null count in the quarterly benchmark panel.
+  const stageOneSampleSize = minCount([finalSeries, stageOneNoise, ...stageOneBenchmarks], stageOneDates);
+  // One notebook compute call reuses its seeded RNG across benchmark columns and lags.
   const stageOneRandom = new NumpyRandomState(options.seed ?? 42);
   const firstStage = [];
   for (let i = 0; i < stageOneBenchmarks.length; i += 1) {
     const benchmark = stageOneBenchmarks[i];
-    const stats = notebookPairBootstrap(stageOneDates, finalSeries, benchmark, stageOneNoise, options, stageOneRandom, stageOneN);
+    const stats = notebookPairBootstrap(stageOneDates, finalSeries, benchmark, stageOneNoise, options, stageOneRandom, stageOneSampleSize);
     firstStage.push({ benchmark, stats });
     postMessage({ type: "progress", done: i + 1, total: stageOneBenchmarks.length, messageKey: "progress_benchmark", seriesName: benchmark.name });
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -796,7 +808,7 @@ async function benchmarked(payload) {
     const rerunRandom = new NumpyRandomState(options.seed ?? 42), rerun = [];
     for (let i = 0; i < retained.length; i += 1) {
       const benchmark = retained[i].benchmark;
-      const stats = notebookPairBootstrap(stageOneDates, finalSeries, benchmark, stageOneNoise, options, rerunRandom, stageOneN);
+      const stats = notebookPairBootstrap(stageOneDates, finalSeries, benchmark, stageOneNoise, options, rerunRandom, stageOneSampleSize);
       rerun.push({ benchmark, stats });
       postMessage({ type: "progress", done: i + 1, total: retained.length, messageKey: "progress_benchmark", seriesName: benchmark.name });
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -806,7 +818,7 @@ async function benchmarked(payload) {
 
   // Notebook benchmark-peer analysis: lagged correlation matrix and weakest-peer thresholds.
   const monthlyDates = partialTimeline;
-  const monthlyN = minCount(indicators, alignedPanelTimeline(indicators, []));
+  const monthlyN = notebookSampleSize;
   const retainedNames = new Set(retained.map((item) => item.benchmark.name));
   const partialMonthlyAnalysis = partialMonthly.filter((series) => retainedNames.has(series.name));
   const correlationMatrix = new Map(), thresholds = new Map();
@@ -834,7 +846,7 @@ async function benchmarked(payload) {
   const weights = new Map(rawWeights.map((item) => [item.name, Number.isFinite(item.value) && weightTotal !== 0 ? item.value / weightTotal : null]));
 
   const bdTimeline = alignedPanelTimeline(indicators);
-  const bdN = minCount(indicators, bdTimeline);
+  const bdN = notebookSampleSize;
   const piecesByIndicator = new Map(indicators.map((series) => [series.name, []]));
   // Match cell 58: each partial benchmark gets one seeded stream reused across all Big Data indicators.
   for (let retainedIndex = 0; retainedIndex < retained.length; retainedIndex += 1) {
@@ -853,14 +865,15 @@ async function benchmarked(payload) {
     const indicator = indicators[i], pieces = piecesByIndicator.get(indicator.name) || [];
     const allValid = pieces.length === retained.length && pieces.every((p) => Number.isFinite(p.p1) && Number.isFinite(p.p2) && Number.isFinite(p.weight));
     const weight = allValid ? pieces.reduce((sum, p) => sum + p.weight, 0) : 0;
-    const score = allValid ? pieces.reduce((sum, p) => sum + p.weight * p.p1 * p.p2, 0) : null;
+    // Notebook cell 65: result = (w * p_bench) @ p_indic; weight each paired p1*p2 product.
+    const scoreFinal = allValid ? pieces.reduce((sum, p) => sum + p.weight * p.p1 * p.p2, 0) : null;
     const p1 = allValid ? pieces.reduce((sum, p) => sum + p.weight * p.p1, 0) : null;
     const p2 = allValid ? pieces.reduce((sum, p) => sum + p.weight * p.p2, 0) : null;
     const n = pieces.length ? Math.min(...pieces.map((p) => p.n)) : 0;
     const sufficient = allValid && n >= 2;
-    const status = statusForScore(sufficient ? score : null, sufficient);
+    const status = statusForScore(sufficient ? scoreFinal : null, sufficient);
     const lag = pieces.length ? pieces[0].lag : null;
-    results.push({ name: indicator.name, p1, p2, weight, score: sufficient ? score : null, n, lag, status,
+    results.push({ name: indicator.name, p1, p2, weight, scoreFinal: sufficient ? scoreFinal : null, n, lag, status,
       reasonKey: sufficient ? "" : "reason_benchmark_sample",
       details: pieces });
     postMessage({ type: "progress", done: i + 1, total: indicators.length, messageKey: "progress_indicator", seriesName: indicator.name });
@@ -896,10 +909,10 @@ async function coherence(payload) {
       if (peerBest.n >= 2) p4 = probabilityAbove(peerPair, peerBest.lag, threshold, options.replicates, blockLength(peerBest.n), random).p;
     }
     const sufficient = Number.isFinite(p3) && Number.isFinite(p4) && n >= 2;
-    const score = sufficient ? Math.min(p3, p4) : null;
-    const status = statusForScore(score, sufficient, p3, p4);
+    const scoreFinal = sufficient ? Math.min(p3, p4) : null;
+    const status = statusForScore(scoreFinal, sufficient, p3, p4);
     const reasonKey = sufficient ? "" : !peers.length ? "reason_peer_count" : "reason_coherence_sample";
-    results.push({ name: candidate.name, p3, p4, score, n: Number.isFinite(n) ? n : 0, lag: parentBest.lag, status, reasonKey });
+    results.push({ name: candidate.name, p3, p4, scoreFinal, n: Number.isFinite(n) ? n : 0, lag: parentBest.lag, status, reasonKey });
     postMessage({ type: "progress", done: i + 1, total: candidates.length, messageKey: "progress_coherence", seriesName: candidate.name });
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
@@ -911,7 +924,7 @@ self.onmessage = async ({ data }) => {
     const output = data.mode === "coherence" ? { results: await coherence(data), removedBenchmarks: [] } : await benchmarked(data);
     postMessage({ type: "done", results: output.results, removedBenchmarks: output.removedBenchmarks });
   } catch (error) {
-    const messageKey = error?.message === "no_valid_benchmark" ? "error_no_benchmark" : error?.message === "insufficient_peer_benchmarks" ? "error_insufficient_peers" : error?.message === "monthly_comparison_requires_monthly_inputs" ? "error_monthly_inputs_required" : "error_analysis";
+    const messageKey = error?.message === "seasonal_decomposition_requires_24_observations" ? "error_seasonal_sample" : error?.message === "no_valid_benchmark" ? "error_no_benchmark" : error?.message === "insufficient_peer_benchmarks" ? "error_insufficient_peers" : error?.message === "monthly_comparison_requires_monthly_inputs" ? "error_monthly_inputs_required" : "error_analysis";
     postMessage({ type: "error", messageKey });
   }
 };</script>
@@ -963,7 +976,7 @@ self.onmessage = async ({ data }) => {
     "Benchmarks parciales excluidos por p_gt < 0,60:":"Partial benchmarks excluded by p_gt < 0.60:",
     "Formato no compatible. Selecciona CSV, XLSX o JSON tabular.":"Unsupported format. Select CSV, XLSX, or tabular JSON.",
     "El JSON debe contener filas tabulares con fechas y valores (array de objetos o columnas de igual longitud).":"JSON must contain tabular rows with dates and values (an array of objects or equal-length columns).",
-    "Series con datos seleccionadas":"Selected series with data","Se\u00f1al m\u00e1s robusta":"Strongest signal","Utilizables":"Usable","Confianza alta, media o baja":"High, medium, or low confidence","Score medio":"Average score","Probabilidad / score final":"Probability / final score",
+    "Series con datos seleccionadas":"Selected series with data","Se\u00f1al m\u00e1s robusta":"Strongest signal","Utilizables":"Usable","Confianza alta, media o baja":"High, medium, or low confidence","Resultado del indicador seleccionado":"Selected indicator result","Consulta Score Final por indicador en la tabla":"See Score Final per indicator in the table","Se requieren al menos 24 observaciones mensuales para desestacionalizar Big Data.":"At least 24 monthly observations are required to deseasonalize Big Data.",
     "CSV le\u00eddo en el navegador: ":"CSV read in browser: ",
     "Fall\u00f3 el c\u00e1lculo. Revisa las fechas, el m\u00ednimo de observaciones y las columnas seleccionadas.":"The calculation failed. Check the dates, minimum observations, and selected columns."
   };
@@ -988,10 +1001,10 @@ self.onmessage = async ({ data }) => {
   });
   const KEY_EN={high:"High confidence",medium:"Medium confidence",low:"Low confidence",avoid:"Do not use",
     reason_min_observations:"No final score is calculated: fewer than 2 matched observations are available.",reason_benchmark_sample:"Too few matched dates. Check selected columns and overlapping periods. Accepted formats: YYYY-MM-DD (recommended), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYYMMDD, mar-80, YYYY-Q1, or Excel serial dates.",reason_peer_count:"At least two comparable series are needed in addition to the parent aggregate.",reason_coherence_sample:"There are not enough observations for the series pairs.",
-    progress_benchmark:"Stage 1",progress_indicator:"Stage 2",progress_coherence:"Coherence",error_no_benchmark:"No partial benchmark passed p_gt >= 0.60 against the final benchmark.",error_insufficient_peers:"Fewer than two partial benchmarks remain after the p_gt filter; the notebook needs peers to set the stage-two threshold.",error_monthly_inputs_required:"The final benchmark is monthly, so the whole comparison must be monthly. Upload monthly Big Data and partial benchmark series.",error_analysis:"The analysis could not be completed. Check the data and settings."};
+    progress_benchmark:"Stage 1",progress_indicator:"Stage 2",progress_coherence:"Coherence",error_no_benchmark:"No partial benchmark passed p_gt >= 0.60 against the final benchmark.",error_insufficient_peers:"Fewer than two partial benchmarks remain after the p_gt filter; the notebook needs peers to set the stage-two threshold.",error_monthly_inputs_required:"The final benchmark is monthly, so the whole comparison must be monthly. Upload monthly Big Data and partial benchmark series.",error_analysis:"The analysis could not be completed. Check the data and settings.",error_seasonal_sample:"At least 24 monthly observations are required to deseasonalize Big Data."};
   const KEY_ES={high:"Confianza alta",medium:"Confianza media",low:"Confianza baja",avoid:"No usar",
     reason_min_observations:"No se calcula el score final: hay menos de 2 observaciones coincidentes.",reason_benchmark_sample:"Hay pocas fechas coincidentes. Revisa las columnas y los periodos comunes. Formatos: YYYY-MM-DD (recomendado), DD/MM/YYYY, YYYY-MM, YYYYMM, YYYYMMDD, mar-80, YYYY-Q1 o fechas seriales de Excel.",reason_peer_count:"Se necesitan al menos dos series comparables adem\u00e1s del agregado padre.",reason_coherence_sample:"No hay suficientes observaciones para los pares de series.",
-    progress_benchmark:"Etapa 1",progress_indicator:"Etapa 2",progress_coherence:"Coherencia",error_no_benchmark:"Ning\u00fan benchmark parcial supera p_gt >= 0,60 frente al benchmark final.",error_insufficient_peers:"Tras el filtro p_gt quedan menos de dos benchmarks parciales; el notebook necesita series pares para fijar el umbral de la etapa 2.",error_monthly_inputs_required:"El benchmark final es mensual, as\u00ed que toda la comparativa debe ser mensual. Carga Big Data y benchmarks parciales mensuales.",error_analysis:"No se pudo completar el an\u00e1lisis. Revisa los datos y la configuraci\u00f3n."};
+    progress_benchmark:"Etapa 1",progress_indicator:"Etapa 2",progress_coherence:"Coherencia",error_no_benchmark:"Ning\u00fan benchmark parcial supera p_gt >= 0,60 frente al benchmark final.",error_insufficient_peers:"Tras el filtro p_gt quedan menos de dos benchmarks parciales; el notebook necesita series pares para fijar el umbral de la etapa 2.",error_monthly_inputs_required:"El benchmark final es mensual, as\u00ed que toda la comparativa debe ser mensual. Carga Big Data y benchmarks parciales mensuales.",error_analysis:"No se pudo completar el an\u00e1lisis. Revisa los datos y la configuraci\u00f3n.",error_seasonal_sample:"Se requieren al menos 24 observaciones mensuales para desestacionalizar Big Data."};
   const EN_TO_ES=Object.fromEntries(Object.entries(EN).map(([es,en])=>[en,es]));
   const textSources=new WeakMap(),attributeSources=new WeakMap();
   let language="es";
@@ -1448,35 +1461,38 @@ self.onmessage = async ({ data }) => {
   }
 
   function fmt(value) { return Number.isFinite(value) ? value.toLocaleString("es-ES", { minimumFractionDigits: 3, maximumFractionDigits: 3 }) : "—"; }
+  function fmtFinalScore(value) { return Number.isFinite(value) ? value.toLocaleString("es-ES", { minimumFractionDigits: 8, maximumFractionDigits: 8 }) : "\u2014"; }
 
   function renderResults(options) {
     const rows = state.results;
     const high = rows.filter((r) => r.status === "high").length;
     const usable = rows.filter((r) => r.status !== "avoid").length;
-    const scores = rows.map((r) => r.score).filter(Number.isFinite);
-    const avg = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : 0;
+    const singleFinalScore = rows.length === 1 ? rows[0].scoreFinal : null;
+    const finalScoreNote = rows.length === 1
+      ? "Resultado del indicador seleccionado"
+      : "Consulta Score Final por indicador en la tabla";
     $("#resultKpis").innerHTML = [
       ["Indicadores", rows.length, "Series con datos seleccionadas"],
-      ["Confianza alta", high, "Señal más robusta"],
+      ["Confianza alta", high, "Se\u00f1al m\u00e1s robusta"],
       ["Utilizables", usable, "Confianza alta, media o baja"],
-      ["Score medio", fmt(avg), "Probabilidad / score final"],
+      ["Score Final", fmtFinalScore(singleFinalScore), finalScoreNote],
     ].map(([label, value, note]) => `<div class="kpi-card"><span>${label}</span><strong>${value}</strong><small>${note}</small></div>`).join("");
     const case3 = state.lastMode === "case3";
-    $("#resultsHead").innerHTML = `<tr><th>Indicador</th>${case3 ? "<th>p3 · agregado</th><th>p4 · pares</th>" : "<th>p1 · benchmark</th><th>p2 · Big Data</th><th>Peso</th>"}<th>Score</th><th>Rezago</th><th>Datos</th><th>Recomendación</th></tr>`;
-    $("#resultsBody").innerHTML = rows.map((r) => `<tr><td title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</td>${case3 ? `<td>${fmt(r.p3)}</td><td>${fmt(r.p4)}</td>` : `<td>${fmt(r.p1)}</td><td>${fmt(r.p2)}</td><td>${fmt(r.weight)}</td>`}<td class="score-cell">${fmt(r.score)}</td><td>${Number.isFinite(r.lag) ? r.lag : "—"}</td><td>${r.n ?? 0}</td><td><span class="status ${statusClass(r.status)}">${translateText(r.status)}</span>${r.reasonKey ? `<div class="row-reason">${escapeHtml(translateText(r.reasonKey))}</div>` : ""}</td></tr>`).join("");
-    $("#resultsChart").innerHTML = rows.map((r) => `<div class="chart-row"><span class="chart-label" title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</span><div class="bar-track"><div class="bar-fill ${statusClass(r.status)}" style="width:${Math.max(0, Math.min(1, r.score || 0)) * 100}%"></div></div><span class="chart-value">${fmt(r.score)}</span></div>`).join("");
+    $("#resultsHead").innerHTML = `<tr><th>Indicador</th>${case3 ? "<th>p3 \u00b7 agregado</th><th>p4 \u00b7 pares</th>" : "<th>p1 \u00b7 benchmark</th><th>p2 \u00b7 Big Data</th><th>Peso</th>"}<th>Score Final</th><th>Rezago</th><th>Datos</th><th>Recomendaci\u00f3n</th></tr>`;
+    $("#resultsBody").innerHTML = rows.map((r) => `<tr><td title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</td>${case3 ? `<td>${fmt(r.p3)}</td><td>${fmt(r.p4)}</td>` : `<td>${fmt(r.p1)}</td><td>${fmt(r.p2)}</td><td>${fmt(r.weight)}</td>`}<td class="score-cell">${fmtFinalScore(r.scoreFinal)}</td><td>${Number.isFinite(r.lag) ? r.lag : "\u2014"}</td><td>${r.n ?? 0}</td><td><span class="status ${statusClass(r.status)}">${translateText(r.status)}</span>${r.reasonKey ? `<div class="row-reason">${escapeHtml(translateText(r.reasonKey))}</div>` : ""}</td></tr>`).join("");
+    $("#resultsChart").innerHTML = rows.map((r) => `<div class="chart-row"><span class="chart-label" title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</span><div class="bar-track"><div class="bar-fill ${statusClass(r.status)}" style="width:${Math.max(0, Math.min(1, r.scoreFinal || 0)) * 100}%"></div></div><span class="chart-value">${fmtFinalScore(r.scoreFinal)}</span></div>`).join("");
     applyLanguage();
     $("#downloadResults").onclick = () => downloadCsv(rows, case3);
   }
 
   function downloadCsv(rows, case3) {
-    const fields=case3?["indicador","p3","p4","score","n","recomendacion","motivo"]:["indicador","p1","p2","peso","score","n","recomendacion","motivo"];
-    const es={indicador:"indicador",p1:"p1",p2:"p2",p3:"p3",p4:"p4",peso:"peso",score:"score",n:"n",recomendacion:"recomendacion",motivo:"motivo"};
-    const en={indicador:"indicator",p1:"p1",p2:"p2",p3:"p3",p4:"p4",peso:"weight",score:"score",n:"n",recomendacion:"recommendation",motivo:"reason"};
+    const fields=case3?["indicador","p3","p4","score_final","n","recomendacion","motivo"]:["indicador","p1","p2","peso","score_final","n","recomendacion","motivo"];
+    const es={indicador:"indicador",p1:"p1",p2:"p2",p3:"p3",p4:"p4",peso:"peso",score_final:"Score Final",n:"n",recomendacion:"recomendacion",motivo:"motivo"};
+    const en={indicador:"indicator",p1:"p1",p2:"p2",p3:"p3",p4:"p4",peso:"weight",score_final:"Final Score",n:"n",recomendacion:"recommendation",motivo:"reason"};
     const labels=language==="es"?es:en,quote=(v)=>'"'+String(v??"").replace(/"/g,'""')+'"';
     const lines=[fields.map((f)=>quote(labels[f])).join(";")];
     for(const row of rows){
-      const values={indicador:row.name,p1:row.p1,p2:row.p2,p3:row.p3,p4:row.p4,peso:row.weight,score:row.score,n:row.n,recomendacion:translateText(row.status),motivo:row.reasonKey?translateText(row.reasonKey):""};
+      const values={indicador:row.name,p1:row.p1,p2:row.p2,p3:row.p3,p4:row.p4,peso:row.weight,score_final:row.scoreFinal,n:row.n,recomendacion:translateText(row.status),motivo:row.reasonKey?translateText(row.reasonKey):""};
       lines.push(fields.map((f)=>quote(values[f])).join(";"));
     }
     const blob=new Blob(["\uFEFF"+lines.join("\r\n")],{type:"text/csv;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");
